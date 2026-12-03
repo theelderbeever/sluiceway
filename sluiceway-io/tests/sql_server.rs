@@ -23,7 +23,7 @@ fn cursor(partition: &str, offset: u64) -> Cursor {
 async fn postgres_checkpoint_contract() {
     let url = std::env::var("SLUICEWAY_TEST_POSTGRES_URL")
         .expect("SLUICEWAY_TEST_POSTGRES_URL must be set");
-    let pool = sqlx_postgres::PgPoolOptions::new()
+    let pool = sqlx::postgres::PgPoolOptions::new()
         .connect(&url)
         .await
         .unwrap();
@@ -43,13 +43,13 @@ async fn postgres_checkpoint_contract() {
     left.unwrap();
     right.unwrap();
 
-    sqlx_core::query::query(
+    sqlx::query(
         "DELETE FROM \"sluiceway\".\"checkpoints\" WHERE \"pipeline_id\" LIKE '%-contract'",
     )
     .execute(&pool)
     .await
     .unwrap();
-    sqlx_core::query::query(
+    sqlx::query(
         "DELETE FROM \"sluiceway_integration\".\"custom_checkpoints\" \
          WHERE \"pipeline_id\" LIKE '%-contract'",
     )
@@ -67,7 +67,7 @@ async fn postgres_checkpoint_contract() {
     assert_eq!(default_loaded, Some(cursor("primary", u64::MAX)));
     assert_eq!(custom_loaded, Some(cursor("secondary", 42)));
 
-    let data_type: String = sqlx_core::query_scalar::query_scalar(
+    let data_type: String = sqlx::query_scalar(
         "SELECT data_type FROM information_schema.columns \
          WHERE table_schema = 'sluiceway' AND table_name = 'checkpoints' AND column_name = 'cursor'",
     )
@@ -76,7 +76,7 @@ async fn postgres_checkpoint_contract() {
     .unwrap();
     assert_eq!(data_type, "text");
 
-    sqlx_core::query::query(
+    sqlx::query(
         "INSERT INTO \"sluiceway\".\"checkpoints\" (\"pipeline_id\", \"cursor\") \
          VALUES ($1, $2) ON CONFLICT (\"pipeline_id\") \
          DO UPDATE SET \"cursor\" = EXCLUDED.\"cursor\"",
@@ -97,7 +97,7 @@ async fn postgres_checkpoint_contract() {
 async fn mysql_checkpoint_contract() {
     let url =
         std::env::var("SLUICEWAY_TEST_MYSQL_URL").expect("SLUICEWAY_TEST_MYSQL_URL must be set");
-    let pool = sqlx_mysql::MySqlPoolOptions::new()
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
         .connect(&url)
         .await
         .unwrap();
@@ -115,16 +115,14 @@ async fn mysql_checkpoint_contract() {
     left.unwrap();
     right.unwrap();
 
-    sqlx_core::query::query("DELETE FROM `checkpoints` WHERE `pipeline_id` LIKE '%-contract'")
+    sqlx::query("DELETE FROM `checkpoints` WHERE `pipeline_id` LIKE '%-contract'")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx_core::query::query(
-        "DELETE FROM `custom_checkpoints` WHERE `pipeline_id` LIKE '%-contract'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("DELETE FROM `custom_checkpoints` WHERE `pipeline_id` LIKE '%-contract'")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let missing: Option<Cursor> = default.load().await.unwrap();
     assert_eq!(missing, None);
@@ -136,7 +134,7 @@ async fn mysql_checkpoint_contract() {
     assert_eq!(default_loaded, Some(cursor("primary", u64::MAX)));
     assert_eq!(custom_loaded, Some(cursor("secondary", 42)));
 
-    sqlx_core::query::query(
+    sqlx::query(
         "INSERT INTO `checkpoints` (`pipeline_id`, `cursor`) VALUES (?, ?) \
          ON DUPLICATE KEY UPDATE `cursor` = VALUES(`cursor`)",
     )

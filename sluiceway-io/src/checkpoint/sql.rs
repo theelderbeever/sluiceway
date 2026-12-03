@@ -1,7 +1,18 @@
 use serde::{Serialize, de::DeserializeOwned};
 use sluiceway_core::{CheckpointStore, PipelineId};
-use sqlx_core::{database::Database, pool::Pool};
+use sqlx::{AssertSqlSafe, Database, Pool};
 use thiserror::Error;
+
+/// Formats a dynamic SQL statement and marks it safe for SQLx.
+///
+/// The only values interpolated into statements are table and schema identifiers, which are
+/// restricted to `[A-Za-z_][A-Za-z0-9_]*` by [`validated_identifier`] (or are the built-in
+/// defaults). Every runtime value is passed as a bind parameter instead.
+macro_rules! sql {
+    ($($arg:tt)*) => {
+        AssertSqlSafe(format!($($arg)*))
+    };
+}
 
 const DEFAULT_TABLE: &str = "checkpoints";
 #[cfg(feature = "sql-postgres")]
@@ -20,7 +31,7 @@ pub enum SqlCheckpointError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
-    Database(#[from] sqlx_core::Error),
+    Database(#[from] sqlx::Error),
 }
 
 /// A keyed JSON checkpoint stored in a caller-owned SQLx connection pool.
@@ -91,7 +102,7 @@ fn decode_checkpoint<Cp: DeserializeOwned>(checkpoint: String) -> Result<Cp, Sql
 }
 
 #[cfg(feature = "sql-postgres")]
-impl SqlCheckpoint<sqlx_postgres::Postgres> {
+impl SqlCheckpoint<sqlx::Postgres> {
     /// Override the default `sluiceway` PostgreSQL schema.
     pub fn schema(mut self, schema: impl Into<String>) -> Result<Self, SqlCheckpointError> {
         self.schema = validated_identifier("schema", schema.into())?;
@@ -104,10 +115,10 @@ impl SqlCheckpoint<sqlx_postgres::Postgres> {
 
     /// Idempotently create the configured schema and checkpoint table.
     pub async fn initialize(&self) -> Result<(), SqlCheckpointError> {
-        sqlx_core::query::query(&format!(r#"CREATE SCHEMA IF NOT EXISTS "{}""#, self.schema))
+        sqlx::query(sql!(r#"CREATE SCHEMA IF NOT EXISTS "{}""#, self.schema))
             .execute(&self.pool)
             .await?;
-        sqlx_core::query::query(&format!(
+        sqlx::query(sql!(
             "CREATE TABLE IF NOT EXISTS {} (\"pipeline_id\" VARCHAR(255) PRIMARY KEY, \"cursor\" TEXT NOT NULL)",
             self.qualified_table()
         ))
@@ -124,14 +135,14 @@ impl SqlCheckpoint<sqlx_postgres::Postgres> {
 }
 
 #[cfg(feature = "sql-postgres")]
-impl<Cp> CheckpointStore<Cp> for SqlCheckpoint<sqlx_postgres::Postgres>
+impl<Cp> CheckpointStore<Cp> for SqlCheckpoint<sqlx::Postgres>
 where
     Cp: DeserializeOwned + Serialize + Sync,
 {
     type Error = SqlCheckpointError;
 
     async fn load(&self) -> Result<Option<Cp>, Self::Error> {
-        let checkpoint: Option<String> = sqlx_core::query_scalar::query_scalar(&format!(
+        let checkpoint: Option<String> = sqlx::query_scalar(sql!(
             "SELECT \"cursor\" FROM {} WHERE \"pipeline_id\" = $1",
             self.qualified_table()
         ))
@@ -143,7 +154,7 @@ where
 
     async fn save(&self, checkpoint: &Cp) -> Result<(), Self::Error> {
         let checkpoint = encode_checkpoint(checkpoint)?;
-        sqlx_core::query::query(&format!(
+        sqlx::query(sql!(
             "INSERT INTO {} (\"pipeline_id\", \"cursor\") VALUES ($1, $2) \
              ON CONFLICT (\"pipeline_id\") DO UPDATE SET \"cursor\" = EXCLUDED.\"cursor\"",
             self.qualified_table()
@@ -157,14 +168,14 @@ where
 }
 
 #[cfg(feature = "sql-mysql")]
-impl SqlCheckpoint<sqlx_mysql::MySql> {
+impl SqlCheckpoint<sqlx::MySql> {
     fn quoted_table(&self) -> String {
         format!("`{}`", self.table)
     }
 
     /// Idempotently create the checkpoint table in the pool-selected database.
     pub async fn initialize(&self) -> Result<(), SqlCheckpointError> {
-        sqlx_core::query::query(&format!(
+        sqlx::query(sql!(
             "CREATE TABLE IF NOT EXISTS {} (`pipeline_id` VARCHAR(255) PRIMARY KEY, `cursor` LONGTEXT NOT NULL)",
             self.quoted_table()
         ))
@@ -181,14 +192,14 @@ impl SqlCheckpoint<sqlx_mysql::MySql> {
 }
 
 #[cfg(feature = "sql-mysql")]
-impl<Cp> CheckpointStore<Cp> for SqlCheckpoint<sqlx_mysql::MySql>
+impl<Cp> CheckpointStore<Cp> for SqlCheckpoint<sqlx::MySql>
 where
     Cp: DeserializeOwned + Serialize + Sync,
 {
     type Error = SqlCheckpointError;
 
     async fn load(&self) -> Result<Option<Cp>, Self::Error> {
-        let checkpoint: Option<String> = sqlx_core::query_scalar::query_scalar(&format!(
+        let checkpoint: Option<String> = sqlx::query_scalar(sql!(
             "SELECT `cursor` FROM {} WHERE `pipeline_id` = ?",
             self.quoted_table()
         ))
@@ -200,7 +211,7 @@ where
 
     async fn save(&self, checkpoint: &Cp) -> Result<(), Self::Error> {
         let checkpoint = encode_checkpoint(checkpoint)?;
-        sqlx_core::query::query(&format!(
+        sqlx::query(sql!(
             "INSERT INTO {} (`pipeline_id`, `cursor`) VALUES (?, ?) \
              ON DUPLICATE KEY UPDATE `cursor` = VALUES(`cursor`)",
             self.quoted_table()
@@ -214,14 +225,14 @@ where
 }
 
 #[cfg(feature = "sql-sqlite")]
-impl SqlCheckpoint<sqlx_sqlite::Sqlite> {
+impl SqlCheckpoint<sqlx::Sqlite> {
     fn quoted_table(&self) -> String {
         format!(r#""{}""#, self.table)
     }
 
     /// Idempotently create the checkpoint table in the pool-selected database.
     pub async fn initialize(&self) -> Result<(), SqlCheckpointError> {
-        sqlx_core::query::query(&format!(
+        sqlx::query(sql!(
             "CREATE TABLE IF NOT EXISTS {} (\"pipeline_id\" TEXT PRIMARY KEY, \"cursor\" TEXT NOT NULL)",
             self.quoted_table()
         ))
@@ -238,14 +249,14 @@ impl SqlCheckpoint<sqlx_sqlite::Sqlite> {
 }
 
 #[cfg(feature = "sql-sqlite")]
-impl<Cp> CheckpointStore<Cp> for SqlCheckpoint<sqlx_sqlite::Sqlite>
+impl<Cp> CheckpointStore<Cp> for SqlCheckpoint<sqlx::Sqlite>
 where
     Cp: DeserializeOwned + Serialize + Sync,
 {
     type Error = SqlCheckpointError;
 
     async fn load(&self) -> Result<Option<Cp>, Self::Error> {
-        let checkpoint: Option<String> = sqlx_core::query_scalar::query_scalar(&format!(
+        let checkpoint: Option<String> = sqlx::query_scalar(sql!(
             "SELECT \"cursor\" FROM {} WHERE \"pipeline_id\" = ?",
             self.quoted_table()
         ))
@@ -257,7 +268,7 @@ where
 
     async fn save(&self, checkpoint: &Cp) -> Result<(), Self::Error> {
         let checkpoint = encode_checkpoint(checkpoint)?;
-        sqlx_core::query::query(&format!(
+        sqlx::query(sql!(
             "INSERT INTO {} (\"pipeline_id\", \"cursor\") VALUES (?, ?) \
              ON CONFLICT (\"pipeline_id\") DO UPDATE SET \"cursor\" = EXCLUDED.\"cursor\"",
             self.quoted_table()
@@ -273,7 +284,7 @@ where
 #[cfg(all(test, feature = "sql-sqlite"))]
 mod tests {
     use serde::Deserialize;
-    use sqlx_sqlite::SqlitePoolOptions;
+    use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
 
@@ -291,7 +302,7 @@ mod tests {
     }
 
     #[allow(clippy::unwrap_used)]
-    async fn pool() -> Pool<sqlx_sqlite::Sqlite> {
+    async fn pool() -> Pool<sqlx::Sqlite> {
         SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -358,14 +369,12 @@ mod tests {
             .initialize()
             .await
             .unwrap();
-        sqlx_core::query::query(
-            "INSERT INTO \"checkpoints\" (\"pipeline_id\", \"cursor\") VALUES (?, ?)",
-        )
-        .bind("bad")
-        .bind("not json")
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO \"checkpoints\" (\"pipeline_id\", \"cursor\") VALUES (?, ?)")
+            .bind("bad")
+            .bind("not json")
+            .execute(&pool)
+            .await
+            .unwrap();
         let malformed = SqlCheckpoint::new(pool, "bad").unwrap();
         let loaded: Result<Option<Cursor>, _> = malformed.load().await;
         assert!(matches!(loaded, Err(SqlCheckpointError::Json(_))));
