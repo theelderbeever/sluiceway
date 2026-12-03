@@ -11,8 +11,10 @@ name = "kafka_json"
 required-features = ["kafka"]
 
 [dependencies]
+arc-swap = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
+metrics = { workspace = true, optional = true }
 rdkafka = { workspace = true, optional = true }
 sluiceway-core = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
@@ -29,6 +31,7 @@ tokio = {
 [features]
 default = []
 kafka = [
+  "dep:arc-swap",
   "dep:futures-core",
   "dep:futures-util",
   "dep:rdkafka",
@@ -36,8 +39,9 @@ kafka = [
   "dep:thiserror",
   "dep:tokio",
 ]
-kafka-sasl = ["kafka", "rdkafka/curl-static", "rdkafka/gssapi-vendored"]
+kafka-sasl = ["kafka", "rdkafka/curl-static", "rdkafka/gssapi"]
 kafka-zstd = ["kafka", "rdkafka/zstd"]
+metrics = ["dep:metrics", "sluiceway-core?/metrics"]
 
 [lints]
 workspace = true

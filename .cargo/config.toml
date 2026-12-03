@@ -10,6 +10,6 @@ incremental = false
 # Avoid leaving a daemon started from a restricted client running for later builds.
 SCCACHE_CLIENT_SIDE = "1"
 
+CMAKE_CXX_COMPILER_LAUNCHER = "sccache"
 # Kafka builds vendored librdkafka, Cyrus SASL, and Kerberos from C/C++ sources.
 CMAKE_C_COMPILER_LAUNCHER = "sccache"
-CMAKE_CXX_COMPILER_LAUNCHER = "sccache"
