@@ -30,6 +30,10 @@ jobs:
           toolchain: 1.98.0
           components: clippy, rustfmt
 
+      - name: Install system libraries
+        # `kafka-sasl` links the system Cyrus SASL library for GSSAPI.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsasl2-dev
+
       - name: Set up sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:

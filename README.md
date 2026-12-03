@@ -180,6 +180,17 @@ copied before decoding. Without a key deserializer, keys are discarded and the r
 `()`. The source emits owned typed records with Kafka metadata and commits consumer-group offsets
 only after the pipeline's sinks acknowledge a batch.
 
+Delivery is at-least-once across consumer-group rebalances. Records already in flight from a revoked
+partition are still delivered, but their offsets are never committed, so they cannot move the new
+owner's committed offset backwards. Commits rejected because the group is rebalancing are deferred and
+retried for partitions the consumer still owns instead of failing the pipeline;
+`BrokerCommitter::strict()` restores fail-fast behavior. With `sluiceway-contrib`'s `metrics`
+feature, `sluiceway_kafka_commit_skipped_total` counts skipped progress by `reason`: `revoked`,
+`reassigned`, `assignment_lost`, or `rebalance_error`.
+
+The `kafka-sasl` feature links the system Cyrus SASL library for GSSAPI/Kerberos authentication, so
+building it requires its development headers (for example `libsasl2-dev` on Debian and Ubuntu).
+
 `sluiceway-contrib/examples/kafka_json.rs` demonstrates configuring key and JSON payload
 deserializers on the source. Run it with
 `cargo run -p sluiceway-contrib --features kafka --example kafka_json` and optionally set
