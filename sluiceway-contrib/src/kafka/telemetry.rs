@@ -19,3 +19,15 @@ pub(super) fn commit_skipped(reason: &'static str, count: usize) {
 
 #[cfg(not(feature = "metrics"))]
 pub(super) fn commit_skipped(_reason: &'static str, _count: usize) {}
+
+/// A consumer stream error was skipped instead of stopping the source.
+#[cfg(feature = "metrics")]
+pub(super) fn consume_error_skipped(error: &rdkafka::error::KafkaError) {
+    let code = error
+        .rdkafka_error_code()
+        .map_or_else(|| "unknown".to_owned(), |code| format!("{code:?}"));
+    metrics::counter!("sluiceway_kafka_consume_errors_skipped_total", "code" => code).increment(1);
+}
+
+#[cfg(not(feature = "metrics"))]
+pub(super) fn consume_error_skipped(_error: &rdkafka::error::KafkaError) {}
