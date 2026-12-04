@@ -3,13 +3,14 @@
 #[cfg(feature = "filesystem")]
 mod file;
 #[cfg(any(
+    feature = "filesystem",
     feature = "object-store",
     feature = "sql-postgres",
     feature = "sql-mysql",
     feature = "sql-sqlite"
 ))]
 mod format;
-#[cfg(feature = "object-store")]
+#[cfg(any(feature = "filesystem", feature = "object-store"))]
 mod object_store;
 #[cfg(any(
     feature = "sql-postgres",
@@ -21,6 +22,7 @@ mod sql;
 #[cfg(feature = "filesystem")]
 pub use file::{FileCheckpoint, FileCheckpointError};
 #[cfg(any(
+    feature = "filesystem",
     feature = "object-store",
     feature = "sql-postgres",
     feature = "sql-mysql",

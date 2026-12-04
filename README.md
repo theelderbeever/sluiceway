@@ -166,11 +166,12 @@ impl<S: CheckpointStore<Cursor>> Source for Numbers<S> {
 Because commits follow successful delivery, a restart replays every record after the last committed
 position, so delivery is at-least-once.
 
-Checkpoint adapters are available through facade features. `io` enables local files (and the
-object-store adapter they are built on), `object-store` is the explicit name for caller-configured
-object stores, and `sql-postgres`, `sql-mysql`, and `sql-sqlite` add SQLx-backed stores.
-`FileCheckpoint` writes atomically and fsyncs both the file and its parent directory, so a
-completed save survives power loss.
+Checkpoint adapters are available through facade features. `io` enables local files (built on
+`object_store`'s local filesystem backend), `object-store` adds `ObjectStoreCheckpoint` for
+caller-configured object stores, and `sql-postgres`, `sql-mysql`, and `sql-sqlite` add SQLx-backed
+stores. `FileCheckpoint` writes atomically and fsyncs the file and, on Unix, its parent directory,
+so a completed save survives power loss. It resolves its path once at construction: relative paths
+are made absolute and the parent directory is canonicalized.
 
 Every adapter stores the same versioned JSON envelope, `{"version": 1, "cursor": <checkpoint>}`,
 so structured checkpoint types can be used when they implement Serde's `Serialize` and
