@@ -11,6 +11,8 @@ default-members = ["sluiceway"]
 [workspace.package]
 version = "0.1.0-alpha.3"
 edition = "2024"
+# sqlx 0.9 (the `sql-*` features) requires 1.94; keep in sync with the `msrv` CI job.
+rust-version = "1.94"
 repository = "https://github.com/theelderbeever/sluiceway"
 license = "MIT"
 

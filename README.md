@@ -85,7 +85,7 @@ Pipeline::source(source)
 `Batch<T, P>` contains transformed `Record<T, P>` values. Fanout requires an
 explicit ownership mode. `.cloned()` gives each sink an owned batch and can reuse linear sinks;
 `.shared()` gives every sink the same `Arc<Batch<T, P>>`. `.sinks(...)` accepts arrays or dynamically
-assembled vectors of the corresponding `BoxSink`. An empty fanout returns `PipelineError::NoSinks`
+assembled vectors of the corresponding `BoxedSink<Input>`. An empty fanout returns `PipelineError::NoSinks`
 before the source starts. Every fanout task is drained, and the source checkpoint is committed only when
 every sink succeeds.
 

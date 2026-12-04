@@ -42,8 +42,8 @@ pub use pipeline::{
 };
 pub use record::Record;
 pub use sink::{
-    Batch, BoxCollector, BoxRecordSink, BoxSink, BoxedCollector, BoxedSink, Cloned, Collection,
-    Collector, FanoutMode, FanoutRecordMode, Shared, SharedBatch, SharedRecord, Sink,
+    Batch, BoxedCollector, BoxedSink, Cloned, Collection, Collector, Shared, SharedBatch,
+    SharedRecord, Sink,
 };
 pub use source::{Checkpoint, CheckpointEpochTransition, Source};
 pub use transform::{Identity, Transform, Transformer};

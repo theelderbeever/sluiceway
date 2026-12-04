@@ -14,7 +14,7 @@ use std::{
 use futures_core::Stream;
 use futures_util::{StreamExt, stream};
 use sluiceway::{
-    AfterRecords, AfterRecordsOrTimeout, Batch, BatchPolicy, BoxSink, Checkpoint,
+    AfterRecords, AfterRecordsOrTimeout, Batch, BatchPolicy, BoxedSink, Checkpoint,
     CheckpointEpochTransition, CheckpointStore, CollectPolicy, Collection, Collector, CommitAction,
     CommitPolicy, DeliveryFailure, Identity, NoCheckpoint, Pipeline, PipelineError, PipelineId,
     PositionAction, Record, SharedBatch, Sink, Source, Transformer,
@@ -768,7 +768,7 @@ async fn fanout_accepts_a_dynamically_built_sink_vec() {
     let (source, committed) = source(vec![7]);
     let (first, first_batches) = shared_collector(Ack::Exact);
     let (second, second_batches) = shared_collector(Ack::Exact);
-    let mut sinks: Vec<BoxSink<u64, Cursor>> = vec![first.into()];
+    let mut sinks: Vec<BoxedSink<SharedBatch<u64, Cursor>>> = vec![first.into()];
     sinks.push(second.into());
 
     Pipeline::source(source)
@@ -817,7 +817,7 @@ async fn empty_fanout_fails_before_starting_the_source() {
     let source = StartedSource {
         started: Arc::clone(&started),
     };
-    let sinks: Vec<BoxSink<u64, Cursor>> = Vec::new();
+    let sinks: Vec<BoxedSink<SharedBatch<u64, Cursor>>> = Vec::new();
 
     let result = Pipeline::source(source)
         .transform(Identity)

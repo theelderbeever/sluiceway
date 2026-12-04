@@ -56,28 +56,6 @@ pub struct Cloned;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Shared;
 
-/// Maps a fanout ownership mode to the input consumed by its sinks.
-#[doc(hidden)]
-pub trait FanoutMode<T, P> {
-    type Input: Send + 'static;
-}
-
-impl<T, P> FanoutMode<T, P> for Cloned
-where
-    T: Send + 'static,
-    P: Send + 'static,
-{
-    type Input = Batch<T, P>;
-}
-
-impl<T, P> FanoutMode<T, P> for Shared
-where
-    T: Send + Sync + 'static,
-    P: Send + Sync + 'static,
-{
-    type Input = SharedBatch<T, P>;
-}
-
 /// Durably consumes an input.
 pub trait Sink<Input: Send>: Send + Sync {
     type Error: std::error::Error + Send + Sync + 'static;
@@ -200,9 +178,6 @@ impl<Input: Send + 'static> BoxedCollector<Input> {
     }
 }
 
-pub type BoxCollector<T, P, Mode = Shared> =
-    BoxedCollector<<Mode as FanoutRecordMode<T, P>>::Input>;
-
 impl<Input, S> ErasedSink<Input> for S
 where
     Input: Send + 'static,
@@ -242,26 +217,6 @@ impl<Input: Send + 'static> BoxedSink<Input> {
     pub(crate) async fn deliver(&self, input: Input) -> Result<(), ErasedError> {
         self.inner.deliver(input).await
     }
-}
-
-/// Backward-compatible erased batch sink used by fanout pipelines.
-pub type BoxSink<T, P, Mode = Shared> = BoxedSink<<Mode as FanoutMode<T, P>>::Input>;
-
-/// Erased one-record sink used by fanout pipelines.
-pub type BoxRecordSink<T, P, Mode = Shared> = BoxedSink<<Mode as FanoutRecordMode<T, P>>::Input>;
-
-/// Maps a fanout ownership mode to its one-record input.
-#[doc(hidden)]
-pub trait FanoutRecordMode<T, P> {
-    type Input: Send + 'static;
-}
-
-impl<T: Send + 'static, P: Send + 'static> FanoutRecordMode<T, P> for Cloned {
-    type Input = Record<T, P>;
-}
-
-impl<T: Send + Sync + 'static, P: Send + Sync + 'static> FanoutRecordMode<T, P> for Shared {
-    type Input = SharedRecord<T, P>;
 }
 
 impl<T, P, S> From<S> for BoxedSink<Batch<T, P>>
