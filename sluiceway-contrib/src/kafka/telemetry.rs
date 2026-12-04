@@ -23,9 +23,16 @@ pub(super) fn commit_skipped(_reason: &'static str, _count: usize) {}
 /// A consumer stream error was skipped instead of stopping the source.
 #[cfg(feature = "metrics")]
 pub(super) fn consume_error_skipped(error: &rdkafka::error::KafkaError) {
-    let code = error
-        .rdkafka_error_code()
-        .map_or_else(|| "unknown".to_owned(), |code| format!("{code:?}"));
+    use rdkafka::error::{KafkaError, RDKafkaErrorCode};
+
+    // `KafkaError::PartitionEOF` carries the partition, not an `RDKafkaErrorCode`, so
+    // `rdkafka_error_code()` returns `None` for it. Label it explicitly rather than `unknown`.
+    let code = match error {
+        KafkaError::PartitionEOF(_) => format!("{:?}", RDKafkaErrorCode::PartitionEOF),
+        other => other
+            .rdkafka_error_code()
+            .map_or_else(|| "unknown".to_owned(), |code| format!("{code:?}")),
+    };
     metrics::counter!("sluiceway_kafka_consume_errors_skipped_total", "code" => code).increment(1);
 }
 
