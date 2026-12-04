@@ -89,6 +89,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::checkpoint::format::{self, V0Layout};
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     struct Cursor {
@@ -165,6 +166,25 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             r#"{"version":1,"cursor":{"partition":"events","offset":8}}"#
         );
+    }
+
+    #[tokio::test]
+    async fn rolls_forward_from_a_v0_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        let checkpoint = FileCheckpoint::new(&path).unwrap();
+
+        fs::write(&path, format::encode_v0(V0Layout::Wrapped, &cursor(7))).unwrap();
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(7)));
+
+        checkpoint.save(&cursor(8)).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"version":1,"cursor":{"partition":"events","offset":8}}"#
+        );
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(8)));
     }
 
     #[test]

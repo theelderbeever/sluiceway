@@ -413,6 +413,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rolls_forward_from_a_v0_write() {
+        let pool = pool().await;
+        let checkpoint = SqlCheckpoint::new(pool.clone(), "legacy")
+            .unwrap()
+            .auto()
+            .await
+            .unwrap();
+        let legacy =
+            String::from_utf8(format::encode_v0(V0Layout::Bare, &cursor(5, "old"))).unwrap();
+        sqlx::query("INSERT INTO \"checkpoints\" (\"pipeline_id\", \"cursor\") VALUES (?, ?)")
+            .bind("legacy")
+            .bind(legacy)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(5, "old")));
+
+        checkpoint.save(&cursor(6, "new")).await.unwrap();
+        let stored: String =
+            sqlx::query_scalar("SELECT \"cursor\" FROM \"checkpoints\" WHERE \"pipeline_id\" = ?")
+                .bind("legacy")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            r#"{"version":1,"cursor":{"partition":6,"offset":"new"}}"#
+        );
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(6, "new")));
+    }
+
+    #[tokio::test]
     async fn stores_the_versioned_envelope() {
         let pool = pool().await;
         let checkpoint = SqlCheckpoint::new(pool.clone(), "pipeline")

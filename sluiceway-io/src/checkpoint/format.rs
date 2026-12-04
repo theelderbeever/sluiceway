@@ -70,7 +70,9 @@ struct VersionHeader {
     version: Option<u32>,
 }
 
-#[derive(Deserialize)]
+/// `{"cursor": <checkpoint>}`: the shape of [`StoredLayout::V0Wrapped`], and the fields of
+/// [`StoredLayout::V1`] that decoding needs.
+#[derive(Serialize, Deserialize)]
 struct CursorEnvelope<C> {
     cursor: C,
 }
@@ -79,6 +81,22 @@ struct CursorEnvelope<C> {
 struct V1Envelope<'a, C> {
     version: u32,
     cursor: &'a C,
+}
+
+/// A checkpoint in a specific [`StoredLayout`], ready to serialize.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Encoded<'a, C> {
+    V0Wrapped(CursorEnvelope<&'a C>),
+    V0Bare(&'a C),
+    V1(V1Envelope<'a, C>),
+}
+
+impl<'a, C> Encoded<'a, C> {
+    /// `checkpoint` in [`StoredLayout::LATEST`], the layout every save writes.
+    fn latest(checkpoint: &'a C) -> Self {
+        StoredLayout::LATEST.encoded(checkpoint)
+    }
 }
 
 impl StoredLayout {
@@ -122,11 +140,18 @@ impl StoredLayout {
         })
     }
 
-    /// The serializable form of `checkpoint` in the latest layout.
-    fn latest<C>(checkpoint: &C) -> V1Envelope<'_, C> {
-        V1Envelope {
-            version: Self::LATEST.version(),
-            cursor: checkpoint,
+    /// The serializable form of `checkpoint` in this layout.
+    ///
+    /// Saves only ever write [`Self::LATEST`]; the older layouts are encodable so tests can write
+    /// them from the same structs that decoding reads.
+    fn encoded<C>(self, checkpoint: &C) -> Encoded<'_, C> {
+        match self {
+            Self::V0Wrapped => Encoded::V0Wrapped(CursorEnvelope { cursor: checkpoint }),
+            Self::V0Bare => Encoded::V0Bare(checkpoint),
+            Self::V1 => Encoded::V1(V1Envelope {
+                version: self.version(),
+                cursor: checkpoint,
+            }),
         }
     }
 }
@@ -134,7 +159,7 @@ impl StoredLayout {
 /// Encode a checkpoint in the latest layout.
 #[cfg(feature = "object-store")]
 pub(crate) fn encode<C: Serialize>(checkpoint: &C) -> Result<Vec<u8>, CheckpointFormatError> {
-    Ok(serde_json::to_vec(&StoredLayout::latest(checkpoint))?)
+    Ok(serde_json::to_vec(&Encoded::latest(checkpoint))?)
 }
 
 /// Encode a checkpoint in the latest layout, as text.
@@ -144,7 +169,7 @@ pub(crate) fn encode<C: Serialize>(checkpoint: &C) -> Result<Vec<u8>, Checkpoint
     feature = "sql-sqlite"
 ))]
 pub(crate) fn encode_string<C: Serialize>(checkpoint: &C) -> Result<String, CheckpointFormatError> {
-    Ok(serde_json::to_string(&StoredLayout::latest(checkpoint))?)
+    Ok(serde_json::to_string(&Encoded::latest(checkpoint))?)
 }
 
 /// Decode a checkpoint stored in any supported layout. `v0` is the unversioned layout the calling
@@ -154,6 +179,16 @@ pub(crate) fn decode<C: DeserializeOwned>(
     v0: V0Layout,
 ) -> Result<C, CheckpointFormatError> {
     StoredLayout::detect(bytes, v0)?.decode(bytes)
+}
+
+/// Encode a checkpoint the way the adapter using `v0` wrote it before the envelope existed.
+#[cfg(test)]
+pub(crate) fn encode_v0<C: Serialize>(v0: V0Layout, checkpoint: &C) -> Vec<u8> {
+    let layout = match v0 {
+        V0Layout::Wrapped => StoredLayout::V0Wrapped,
+        V0Layout::Bare => StoredLayout::V0Bare,
+    };
+    serde_json::to_vec(&layout.encoded(checkpoint)).unwrap()
 }
 
 #[cfg(test)]
@@ -241,6 +276,47 @@ mod tests {
             let detected = StoredLayout::detect(body.as_bytes(), v0).unwrap();
             assert_eq!(detected, expected, "{body} {v0:?}");
         }
+    }
+
+    #[test]
+    fn every_layout_round_trips() {
+        let cases = [
+            (
+                StoredLayout::V0Wrapped,
+                V0Layout::Wrapped,
+                r#"{"cursor":{"partition":"events","offset":18446744073709551615}}"#,
+            ),
+            (
+                StoredLayout::V0Bare,
+                V0Layout::Bare,
+                r#"{"partition":"events","offset":18446744073709551615}"#,
+            ),
+            (StoredLayout::V1, V0Layout::Wrapped, PINNED),
+            (StoredLayout::V1, V0Layout::Bare, PINNED),
+        ];
+        for (layout, v0, pinned) in cases {
+            let encoded = serde_json::to_vec(&layout.encoded(&cursor())).unwrap();
+            assert_eq!(std::str::from_utf8(&encoded).unwrap(), pinned, "{layout:?}");
+            assert_eq!(
+                StoredLayout::detect(&encoded, v0).unwrap(),
+                layout,
+                "{layout:?}"
+            );
+            let decoded: Cursor = layout.decode(&encoded).unwrap();
+            assert_eq!(decoded, cursor(), "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn encodes_each_adapters_v0_write() {
+        assert_eq!(
+            encode_v0(V0Layout::Wrapped, &cursor()),
+            br#"{"cursor":{"partition":"events","offset":18446744073709551615}}"#
+        );
+        assert_eq!(
+            encode_v0(V0Layout::Bare, &cursor()),
+            br#"{"partition":"events","offset":18446744073709551615}"#
+        );
     }
 
     #[test]

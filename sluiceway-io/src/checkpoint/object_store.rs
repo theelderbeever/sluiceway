@@ -136,6 +136,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rolls_forward_from_a_v0_write() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let path = Path::from("state.json");
+        let checkpoint = ObjectStoreCheckpoint::new(store.clone(), path.clone());
+
+        let legacy = format::encode_v0(V0Layout::Wrapped, &cursor(&[5]));
+        store.put(&path, PutPayload::from(legacy)).await.unwrap();
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(&[5])));
+
+        checkpoint.save(&cursor(&[6])).await.unwrap();
+        let stored = store.get(&path).await.unwrap().bytes().await.unwrap();
+        assert_eq!(
+            stored.as_ref(),
+            br#"{"version":1,"cursor":{"shard":"west","token":[6]}}"#
+        );
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(&[6])));
+    }
+
+    #[tokio::test]
     async fn stores_the_versioned_envelope() {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let path = Path::from("state.json");
