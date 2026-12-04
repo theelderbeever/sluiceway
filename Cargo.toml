@@ -23,7 +23,7 @@ futures-util = {
   features = ["async-await", "std"]
 }
 metrics = "0.24.2"
-object_store = "0.14.1"
+object_store = { version = "0.14.1", default-features = false }
 rdkafka = {
   version = "0.39.0",
   default-features = false,

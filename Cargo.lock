@@ -1281,6 +1281,7 @@ version = "0.1.0-alpha.3"
 dependencies = [
  "futures-core",
  "futures-util",
+ "serde",
  "sluiceway-core",
  "sluiceway-io",
  "thiserror",
