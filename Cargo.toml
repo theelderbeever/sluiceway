@@ -37,10 +37,7 @@ sluiceway-io = {
   version = "0.1.0-alpha.3",
   default-features = false,
 }
-sqlx-core = { version = "=0.8.6", default-features = false }
-sqlx-mysql = { version = "=0.8.6", default-features = false }
-sqlx-postgres = { version = "=0.8.6", default-features = false }
-sqlx-sqlite = { version = "=0.8.6", default-features = false }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }
 tempfile = "3.27.0"
 thiserror = "2.0.19"
 tokio = { version = "1.53.1", default-features = false }

@@ -11,10 +11,7 @@ object_store = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sluiceway-core.workspace = true
-sqlx-core = { workspace = true, optional = true }
-sqlx-mysql = { workspace = true, optional = true }
-sqlx-postgres = { workspace = true, optional = true }
-sqlx-sqlite = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -34,29 +31,23 @@ sql = ["sql-mysql", "sql-postgres", "sql-sqlite"]
 sql-mysql = [
   "dep:serde",
   "dep:serde_json",
-  "dep:sqlx-core",
-  "dep:sqlx-mysql",
+  "dep:sqlx",
   "dep:thiserror",
-  "sqlx-core/_rt-tokio",
-  "sqlx-core/_tls-rustls-ring-native-roots",
+  "sqlx/mysql",
 ]
 sql-postgres = [
   "dep:serde",
   "dep:serde_json",
-  "dep:sqlx-core",
-  "dep:sqlx-postgres",
+  "dep:sqlx",
   "dep:thiserror",
-  "sqlx-core/_rt-tokio",
-  "sqlx-core/_tls-rustls-ring-native-roots",
+  "sqlx/postgres",
 ]
 sql-sqlite = [
   "dep:serde",
   "dep:serde_json",
-  "dep:sqlx-core",
-  "dep:sqlx-sqlite",
+  "dep:sqlx",
   "dep:thiserror",
-  "sqlx-core/_rt-tokio",
-  "sqlx-sqlite/bundled",
+  "sqlx/sqlite-bundled",
 ]
 
 [lints]
