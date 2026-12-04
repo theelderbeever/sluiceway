@@ -174,8 +174,47 @@ completed save survives power loss.
 
 Every adapter stores the same versioned JSON envelope, `{"version": 1, "cursor": <checkpoint>}`,
 so structured checkpoint types can be used when they implement Serde's `Serialize` and
-`DeserializeOwned` traits. Loading a checkpoint with an unknown or missing `version` fails with
-`CheckpointFormatError` instead of being misread.
+`DeserializeOwned` traits. Format changes migrate forward only: an adapter reads every format
+version it knows and always writes the latest, so older checkpoints still load and are upgraded on
+the next save. Checkpoints written before the envelope existed carry no `version` and are read as
+an implied version 0. Loading a checkpoint with an unknown `version` fails with
+`CheckpointFormatError` instead of being misread. Once a checkpoint has been rewritten in a newer
+format, earlier releases are not guaranteed to read it.
+
+### Writing your own checkpoint store
+
+The provided adapters are optional. `CheckpointStore` is an ordinary public trait in
+`sluiceway-core` (re-exported as `sluiceway::CheckpointStore`), and the pipeline only ever reaches
+storage through it, so any type that implements it can be used instead. The versioned envelope and
+the Serde bounds belong to the `sluiceway-io` adapters, not to the trait: a custom store chooses
+its own encoding and location, and the checkpoint type only needs to be `Sync`. Write one when you
+need storage the adapters do not cover, an exact stored representation that other tools read, or a
+non-JSON encoding.
+
+```rust
+use sluiceway::CheckpointStore;
+
+struct KvCheckpoint {
+    client: KvClient, // your own client
+    key: String,
+}
+
+impl CheckpointStore<Cursor> for KvCheckpoint {
+    type Error = KvError;
+
+    async fn load(&self) -> Result<Option<Cursor>, Self::Error> {
+        let bytes = self.client.get(&self.key).await?;
+        Ok(bytes.map(|bytes| Cursor::from_bytes(&bytes)))
+    }
+
+    async fn save(&self, checkpoint: &Cursor) -> Result<(), Self::Error> {
+        self.client.put(&self.key, checkpoint.to_bytes()).await
+    }
+}
+```
+
+A custom store takes on what the adapters otherwise handle: format versioning and migration,
+durability (for example, atomic and synced writes), and any schema or setup it needs.
 
 ## Metrics
 

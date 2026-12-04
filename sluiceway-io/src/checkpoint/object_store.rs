@@ -5,7 +5,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use sluiceway_core::CheckpointStore;
 use thiserror::Error;
 
-use super::format::{self, CheckpointFormatError};
+use super::format::{self, CheckpointFormatError, V0Layout};
 
 /// Errors produced by [`ObjectStoreCheckpoint`].
 #[derive(Debug, Error)]
@@ -52,7 +52,7 @@ where
             Err(object_store::Error::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        Ok(Some(format::decode(&bytes)?))
+        Ok(Some(format::decode(&bytes, V0Layout::Wrapped)?))
     }
 
     async fn save(&self, checkpoint: &Cp) -> Result<(), Self::Error> {
@@ -109,6 +109,30 @@ mod tests {
             .unwrap();
         let loaded: Result<Option<Cursor>, _> = checkpoint.load().await;
         assert!(matches!(loaded, Err(ObjectStoreCheckpointError::Format(_))));
+    }
+
+    #[tokio::test]
+    async fn loads_unversioned_checkpoints_and_upgrades_on_save() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let path = Path::from("state.json");
+        let checkpoint = ObjectStoreCheckpoint::new(store.clone(), path.clone());
+
+        store
+            .put(
+                &path,
+                PutPayload::from_static(br#"{"cursor":{"shard":"west","token":[5]}}"#),
+            )
+            .await
+            .unwrap();
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(&[5])));
+
+        checkpoint.save(&cursor(&[6])).await.unwrap();
+        let stored = store.get(&path).await.unwrap().bytes().await.unwrap();
+        assert_eq!(
+            stored.as_ref(),
+            br#"{"version":1,"cursor":{"shard":"west","token":[6]}}"#
+        );
     }
 
     #[tokio::test]

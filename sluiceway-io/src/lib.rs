@@ -6,7 +6,8 @@
 //!
 //! Every adapter stores checkpoints in the same versioned JSON envelope,
 //! `{"version": 1, "cursor": <checkpoint>}`, and works with any checkpoint implementing Serde's
-//! serialization traits. See [`CHECKPOINT_FORMAT_VERSION`].
+//! serialization traits. See [`CHECKPOINT_FORMAT_VERSION`]. Unversioned checkpoints written by
+//! earlier releases are read as an implied version 0 and upgraded on the next save.
 
 pub mod checkpoint;
 

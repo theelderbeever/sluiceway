@@ -136,7 +136,7 @@ mod tests {
 
         for body in [
             "not json",
-            r#"{"cursor":{"partition":"events","offset":1}}"#,
+            r#"{"partition":"events","offset":1}"#,
             r#"{"version":1,"cursor":123}"#,
             r#"{"version":1,"cursor":{"partition":"events"}}"#,
             r#"{"version":2,"cursor":{"partition":"events","offset":1}}"#,
@@ -148,6 +148,23 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn loads_unversioned_checkpoints_and_upgrades_on_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.json");
+        let checkpoint = FileCheckpoint::new(&path).unwrap();
+
+        fs::write(&path, r#"{"cursor":{"partition":"events","offset":7}}"#).unwrap();
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(7)));
+
+        checkpoint.save(&cursor(8)).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"version":1,"cursor":{"partition":"events","offset":8}}"#
+        );
     }
 
     #[test]

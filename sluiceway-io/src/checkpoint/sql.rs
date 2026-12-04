@@ -3,7 +3,7 @@ use sluiceway_core::{CheckpointStore, PipelineId};
 use sqlx::{AssertSqlSafe, Database, Pool};
 use thiserror::Error;
 
-use super::format::{self, CheckpointFormatError};
+use super::format::{self, CheckpointFormatError, V0Layout};
 
 /// Formats a dynamic SQL statement and marks it safe for SQLx.
 ///
@@ -100,7 +100,7 @@ fn encode_checkpoint<Cp: Serialize>(checkpoint: &Cp) -> Result<String, SqlCheckp
 }
 
 fn decode_checkpoint<Cp: DeserializeOwned>(checkpoint: String) -> Result<Cp, SqlCheckpointError> {
-    Ok(format::decode(checkpoint.as_bytes())?)
+    Ok(format::decode(checkpoint.as_bytes(), V0Layout::Bare)?)
 }
 
 #[cfg(feature = "sql-postgres")]
@@ -380,6 +380,36 @@ mod tests {
         let malformed = SqlCheckpoint::new(pool, "bad").unwrap();
         let loaded: Result<Option<Cursor>, _> = malformed.load().await;
         assert!(matches!(loaded, Err(SqlCheckpointError::Format(_))));
+    }
+
+    #[tokio::test]
+    async fn loads_unversioned_checkpoints_and_upgrades_on_save() {
+        let pool = pool().await;
+        let checkpoint = SqlCheckpoint::new(pool.clone(), "legacy")
+            .unwrap()
+            .auto()
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO \"checkpoints\" (\"pipeline_id\", \"cursor\") VALUES (?, ?)")
+            .bind("legacy")
+            .bind(r#"{"partition":5,"offset":"old"}"#)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
+        assert_eq!(loaded, Some(cursor(5, "old")));
+
+        checkpoint.save(&cursor(6, "new")).await.unwrap();
+        let stored: String =
+            sqlx::query_scalar("SELECT \"cursor\" FROM \"checkpoints\" WHERE \"pipeline_id\" = ?")
+                .bind("legacy")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            r#"{"version":1,"cursor":{"partition":6,"offset":"new"}}"#
+        );
     }
 
     #[tokio::test]
