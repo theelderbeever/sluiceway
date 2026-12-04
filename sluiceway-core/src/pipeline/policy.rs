@@ -406,14 +406,6 @@ impl BatchPolicy {
         self.prefetch = batches;
         self
     }
-
-    pub(super) fn emit_reason(self, records: usize) -> &'static str {
-        if records == self.size.get() {
-            "full"
-        } else {
-            "timeout"
-        }
-    }
 }
 
 impl BatchPolicy {

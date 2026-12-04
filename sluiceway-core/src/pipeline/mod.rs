@@ -5,6 +5,7 @@ use crate::{BoxedCollector, BoxedSink, Cloned, PipelineId, Shared, Source, Trans
 mod fanout;
 mod linear;
 mod policy;
+mod runner;
 
 pub use fanout::{FanoutCollectorPipeline, FanoutPipeline};
 pub use linear::LinearPipeline;

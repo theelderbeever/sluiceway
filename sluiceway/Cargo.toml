@@ -13,8 +13,10 @@ sluiceway-io = { workspace = true, optional = true }
 [dev-dependencies]
 futures-core.workspace = true
 futures-util.workspace = true
+metrics.workspace = true
+metrics-util.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 
 [features]
 default = []
