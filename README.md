@@ -85,7 +85,7 @@ Pipeline::source(source)
 `Batch<T, P>` contains transformed `Record<T, P>` values. Fanout requires an
 explicit ownership mode. `.cloned()` gives each sink an owned batch and can reuse linear sinks;
 `.shared()` gives every sink the same `Arc<Batch<T, P>>`. `.sinks(...)` accepts arrays or dynamically
-assembled vectors of the corresponding `BoxSink`. An empty fanout returns `PipelineError::NoSinks`
+assembled vectors of the corresponding `BoxedSink<Input>`. An empty fanout returns `PipelineError::NoSinks`
 before the source starts. Every fanout task is drained, and the source checkpoint is committed only when
 every sink succeeds.
 
@@ -240,13 +240,21 @@ Metric names and labels are intentionally bounded:
 | `sluiceway_errors_total` | counter | `pipeline_id`, `topology`, `stage` |
 | `sluiceway_stage_duration_seconds` | histogram | `pipeline_id`, `topology`, `stage` |
 
-`topology` is one of `linear`, `fanout_cloned`, or `fanout_shared`. Stage durations cover
-transforms, individual sink deliveries, and checkpoint commits. Metrics emission is compiled out when
+`topology` is one of `linear`, `fanout_cloned`, or `fanout_shared`. Every runner reports these
+metrics the same way. Stage durations cover transforms, individual sink deliveries (for collectors,
+each `Collection::finish`), and checkpoint commits. In fanout, every branch's delivery is timed and
+counted separately. A collector's failed `begin` or `push` is counted under
+`sluiceway_errors_total{stage="sink"}` but is not a delivery and is not timed. For collectors,
+`sluiceway_batches_total` and `sluiceway_batch_records` count a collection only after every branch
+finished it successfully. `sluiceway_commits_total` and the `commit` stage count each checkpoint
+epoch commit that reached the source; a commit boundary with no eligible progress records nothing. Error `stage` is one
+of `source`, `transform`, `sink`, `sink_task`, `commit`, or `configuration`. Metrics emission is compiled out when
 the feature is disabled, and the optional dependency is omitted. `sluiceway-core` users can enable
 its feature directly. Construct a stable `PipelineId` once and pass a clone to both `Pipeline::id`
 and `SqlCheckpoint::with_id` to correlate metrics with durable progress. Pipelines without a
-configured identity use the fixed `unnamed` label. The batch `reason` is `full` or `timeout`;
-partial batches flushed when the source ends are included in `timeout`.
+configured identity use the fixed `unnamed` label. The batch `reason` is `full`, `timeout` for a
+partial batch or collection closed by its timeout, `eof` for the final flush after the source stream
+ends, or `shutdown` for the final flush after `run_until`'s shutdown signal.
 `PipelineId` permits ASCII letters, digits, `-`, `_`, `.`, `:`, and `/`; this invariant is enforced
 when the value is constructed and does not need to be checked again by checkpoint or metrics code.
 

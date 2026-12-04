@@ -14,7 +14,7 @@ use std::{
 use futures_core::Stream;
 use futures_util::{StreamExt, stream};
 use sluiceway::{
-    AfterRecords, AfterRecordsOrTimeout, Batch, BatchPolicy, BoxSink, Checkpoint,
+    AfterRecords, AfterRecordsOrTimeout, Batch, BatchPolicy, BoxedSink, Checkpoint,
     CheckpointEpochTransition, CheckpointStore, CollectPolicy, Collection, Collector, CommitAction,
     CommitPolicy, DeliveryFailure, Identity, NoCheckpoint, Pipeline, PipelineError, PipelineId,
     PositionAction, Record, SharedBatch, Sink, Source, Transformer,
@@ -201,6 +201,32 @@ impl Collection<Record<u64, Cursor>> for VecSession {
 
     async fn push(&mut self, record: Record<u64, Cursor>) -> Result<(), Self::Error> {
         self.records.push(record.payload);
+        Ok(())
+    }
+
+    async fn finish(self) -> Result<(), Self::Error> {
+        self.collections.lock().unwrap().push(self.records);
+        Ok(())
+    }
+}
+
+impl Collector<Record<Cell<u64>, Cursor>> for VecCollector {
+    type Session = VecSession;
+    type Error = Infallible;
+
+    async fn begin(&self) -> Result<Self::Session, Self::Error> {
+        Ok(VecSession {
+            records: Vec::new(),
+            collections: Arc::clone(&self.collections),
+        })
+    }
+}
+
+impl Collection<Record<Cell<u64>, Cursor>> for VecSession {
+    type Error = Infallible;
+
+    async fn push(&mut self, record: Record<Cell<u64>, Cursor>) -> Result<(), Self::Error> {
+        self.records.push(record.payload.get());
         Ok(())
     }
 
@@ -691,6 +717,36 @@ async fn cloned_fanout_does_not_require_sync_payloads() {
     assert_eq!(second_records.lock().unwrap()[0].get(), 7);
 }
 
+#[tokio::test]
+async fn cloned_fanout_collectors_can_be_spawned_with_non_sync_payloads() {
+    let (source, _) = source(vec![7, 8]);
+    let first = Arc::new(Mutex::new(Vec::new()));
+    let second = Arc::new(Mutex::new(Vec::new()));
+
+    let pipeline = Pipeline::source(source)
+        .transform(
+            |_position: &Cursor, number| async move { Ok::<_, Infallible>(Cell::new(number)) },
+        )
+        .fanout()
+        .cloned()
+        .collectors([
+            VecCollector {
+                collections: Arc::clone(&first),
+            }
+            .into(),
+            VecCollector {
+                collections: Arc::clone(&second),
+            }
+            .into(),
+        ])
+        .collect(CollectPolicy::try_new(2, Duration::from_secs(1)).unwrap());
+
+    tokio::spawn(pipeline.run()).await.unwrap().unwrap();
+
+    assert_eq!(*first.lock().unwrap(), vec![vec![7, 8]]);
+    assert_eq!(*second.lock().unwrap(), vec![vec![7, 8]]);
+}
+
 struct NonClone(u64);
 
 #[tokio::test]
@@ -768,7 +824,7 @@ async fn fanout_accepts_a_dynamically_built_sink_vec() {
     let (source, committed) = source(vec![7]);
     let (first, first_batches) = shared_collector(Ack::Exact);
     let (second, second_batches) = shared_collector(Ack::Exact);
-    let mut sinks: Vec<BoxSink<u64, Cursor>> = vec![first.into()];
+    let mut sinks: Vec<BoxedSink<SharedBatch<u64, Cursor>>> = vec![first.into()];
     sinks.push(second.into());
 
     Pipeline::source(source)
@@ -817,7 +873,7 @@ async fn empty_fanout_fails_before_starting_the_source() {
     let source = StartedSource {
         started: Arc::clone(&started),
     };
-    let sinks: Vec<BoxSink<u64, Cursor>> = Vec::new();
+    let sinks: Vec<BoxedSink<SharedBatch<u64, Cursor>>> = Vec::new();
 
     let result = Pipeline::source(source)
         .transform(Identity)

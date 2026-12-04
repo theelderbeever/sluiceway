@@ -1,17 +1,17 @@
 use std::{future::Future, sync::Arc};
 
 use futures_util::StreamExt;
-use tokio::task::JoinSet;
 
-use crate::{
-    Cloned, ErasedError, PipelineError, PipelineId, Record, Shared, SharedRecord, Source,
-    Transform, telemetry,
-};
+use crate::{Cloned, ErasedError, PipelineError, Record, Shared, SharedRecord, Source, Transform};
 
 use super::FanoutPipeline;
 use crate::pipeline::{
     CommitPolicy, Each,
-    policy::{CommitState, commit_eligible},
+    policy::CommitState,
+    runner::{
+        Deadline, Deliveries, InputEnd, RunTelemetry, commit, next_or_commit_deadline,
+        transformed_records,
+    },
 };
 
 impl<So, Tr, C> FanoutPipeline<So, Tr, Cloned, Record<Tr::Out, So::Position>, Each<C>>
@@ -31,74 +31,47 @@ where
         self,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Result<(), PipelineError<So::Error, Tr::Error, ErasedError>> {
-        let pipeline_id = self.id.clone().unwrap_or_else(PipelineId::unnamed);
-        let _run = telemetry::RunGuard::new(Self::TOPOLOGY, &pipeline_id);
-        if self.sinks.is_empty() {
-            return Err(PipelineError::NoSinks);
-        }
-        let transform = &self.transform;
-        let records = self
-            .source
-            .stream()
-            .take_until(shutdown)
-            .map(|item| {
-                let pipeline_id = pipeline_id.clone();
-                async move {
-                    let (position, payload) = item.map_err(PipelineError::Source)?.into_parts();
-                    let payload = transform
-                        .apply(&position, payload)
-                        .await
-                        .map_err(PipelineError::Transform)?;
-                    telemetry::record(Self::TOPOLOGY, &pipeline_id);
-                    Ok(Record::new(position, payload))
-                }
-            })
-            .buffered(transform.max_concurrency().get());
+        let telemetry = RunTelemetry::new(Self::TOPOLOGY, self.id.as_ref());
+        let _run = telemetry.run_guard();
+        let Some((last_sink, preceding_sinks)) = self.sinks.split_last() else {
+            return Err(telemetry.no_sinks());
+        };
+
+        let input = InputEnd::default();
+        let records =
+            transformed_records(&self.source, &self.transform, shutdown, &telemetry, &input);
         tokio::pin!(records);
         let mut commits = CommitState::new(self.strategy.commit_policy);
 
         loop {
-            let next = if let Some(deadline) = commits.deadline() {
-                tokio::select! {
-                    item = records.next() => item,
-                    () = tokio::time::sleep_until(deadline) => {
-                        commits.handle_timeout();
-                        commit_eligible(&mut commits, &self.source)
-                            .await
-                            .map_err(PipelineError::Commit)?;
-                        telemetry::commit(Self::TOPOLOGY, &pipeline_id, true);
-                        continue;
-                    }
+            let next = match next_or_commit_deadline(records.next(), commits.deadline()).await {
+                Deadline::Ready(next) => next,
+                Deadline::Elapsed => {
+                    commits.handle_timeout();
+                    commit(&mut commits, &self.source, &telemetry).await?;
+                    continue;
                 }
-            } else {
-                records.next().await
             };
             let Some(record) = next else { break };
             let record = record?;
             commits.track(record.position());
-            let mut tasks = JoinSet::new();
-            for sink in &self.sinks {
+
+            let mut deliveries = Deliveries::new(&telemetry);
+            for sink in preceding_sinks {
                 let sink = sink.clone();
                 let record = record.clone();
-                tasks.spawn(async move { sink.deliver(record).await });
+                deliveries.spawn(async move { sink.deliver(record).await });
             }
-            let failures = Self::drain(&mut tasks, Self::TOPOLOGY, &pipeline_id).await;
-            if !failures.is_empty() {
-                return Err(PipelineError::Sinks(failures));
-            }
+            let sink = last_sink.clone();
+            deliveries.spawn(async move { sink.deliver(record).await });
+            deliveries.join().await.map_err(PipelineError::Sinks)?;
+
             commits.acknowledge_delivery(1);
-            if commit_eligible(&mut commits, &self.source)
-                .await
-                .map_err(PipelineError::Commit)?
-            {
-                telemetry::commit(Self::TOPOLOGY, &pipeline_id, true);
-            }
+            commit(&mut commits, &self.source, &telemetry).await?;
         }
+
         commits.finish();
-        commit_eligible(&mut commits, &self.source)
-            .await
-            .map(|_| ())
-            .map_err(PipelineError::Commit)
+        commit(&mut commits, &self.source, &telemetry).await
     }
 }
 
@@ -118,73 +91,44 @@ where
         self,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Result<(), PipelineError<So::Error, Tr::Error, ErasedError>> {
-        let pipeline_id = self.id.clone().unwrap_or_else(PipelineId::unnamed);
-        let _run = telemetry::RunGuard::new(Self::TOPOLOGY, &pipeline_id);
+        let telemetry = RunTelemetry::new(Self::TOPOLOGY, self.id.as_ref());
+        let _run = telemetry.run_guard();
         if self.sinks.is_empty() {
-            return Err(PipelineError::NoSinks);
+            return Err(telemetry.no_sinks());
         }
-        let transform = &self.transform;
-        let records = self
-            .source
-            .stream()
-            .take_until(shutdown)
-            .map(|item| {
-                let pipeline_id = pipeline_id.clone();
-                async move {
-                    let (position, payload) = item.map_err(PipelineError::Source)?.into_parts();
-                    let payload = transform
-                        .apply(&position, payload)
-                        .await
-                        .map_err(PipelineError::Transform)?;
-                    telemetry::record(Self::TOPOLOGY, &pipeline_id);
-                    Ok(Record::new(position, payload))
-                }
-            })
-            .buffered(transform.max_concurrency().get());
+
+        let input = InputEnd::default();
+        let records =
+            transformed_records(&self.source, &self.transform, shutdown, &telemetry, &input);
         tokio::pin!(records);
         let mut commits = CommitState::new(self.strategy.commit_policy);
 
         loop {
-            let next = if let Some(deadline) = commits.deadline() {
-                tokio::select! {
-                    item = records.next() => item,
-                    () = tokio::time::sleep_until(deadline) => {
-                        commits.handle_timeout();
-                        commit_eligible(&mut commits, &self.source)
-                            .await
-                            .map_err(PipelineError::Commit)?;
-                        telemetry::commit(Self::TOPOLOGY, &pipeline_id, true);
-                        continue;
-                    }
+            let next = match next_or_commit_deadline(records.next(), commits.deadline()).await {
+                Deadline::Ready(next) => next,
+                Deadline::Elapsed => {
+                    commits.handle_timeout();
+                    commit(&mut commits, &self.source, &telemetry).await?;
+                    continue;
                 }
-            } else {
-                records.next().await
             };
             let Some(record) = next else { break };
             let record = Arc::new(record?);
             commits.track(record.position());
-            let mut tasks = JoinSet::new();
+
+            let mut deliveries = Deliveries::new(&telemetry);
             for sink in &self.sinks {
                 let sink = sink.clone();
                 let record = Arc::clone(&record);
-                tasks.spawn(async move { sink.deliver(record).await });
+                deliveries.spawn(async move { sink.deliver(record).await });
             }
-            let failures = Self::drain(&mut tasks, Self::TOPOLOGY, &pipeline_id).await;
-            if !failures.is_empty() {
-                return Err(PipelineError::Sinks(failures));
-            }
+            deliveries.join().await.map_err(PipelineError::Sinks)?;
+
             commits.acknowledge_delivery(1);
-            if commit_eligible(&mut commits, &self.source)
-                .await
-                .map_err(PipelineError::Commit)?
-            {
-                telemetry::commit(Self::TOPOLOGY, &pipeline_id, true);
-            }
+            commit(&mut commits, &self.source, &telemetry).await?;
         }
+
         commits.finish();
-        commit_eligible(&mut commits, &self.source)
-            .await
-            .map(|_| ())
-            .map_err(PipelineError::Commit)
+        commit(&mut commits, &self.source, &telemetry).await
     }
 }

@@ -5,7 +5,7 @@ use std::{
 use futures_core::Stream;
 use futures_util::StreamExt;
 
-use crate::{BatchConfigError, Checkpoint, CollectConfigError, CommitConfigError, Source};
+use crate::{BatchConfigError, Checkpoint, CollectConfigError, CommitConfigError};
 
 /// Type-state marker for a pipeline stage that has not been configured.
 #[derive(Debug, Default, Clone, Copy)]
@@ -347,24 +347,6 @@ where
     }
 }
 
-pub(super) async fn commit_eligible<S, C, Policy>(
-    state: &mut CommitState<C, Policy, S::Position>,
-    source: &S,
-) -> Result<bool, S::Error>
-where
-    S: Source<Checkpoint = C>,
-    C: Checkpoint<S::Position>,
-    Policy: CommitPolicy<S::Position>,
-{
-    let mut committed = false;
-    while let Some(epoch) = state.pop_eligible() {
-        source.commit(epoch).await?;
-        state.committed();
-        committed = true;
-    }
-    Ok(committed)
-}
-
 /// Validated limits for flushing record batches.
 #[derive(Debug, Clone, Copy)]
 pub struct BatchPolicy {
@@ -405,14 +387,6 @@ impl BatchPolicy {
     pub fn prefetch(mut self, batches: usize) -> Self {
         self.prefetch = batches;
         self
-    }
-
-    pub(super) fn emit_reason(self, records: usize) -> &'static str {
-        if records == self.size.get() {
-            "full"
-        } else {
-            "timeout"
-        }
     }
 }
 

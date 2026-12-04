@@ -1,11 +1,6 @@
 use std::marker::PhantomData;
 
-use tokio::task::JoinSet;
-
-use crate::{
-    BoxedCollector, BoxedSink, DeliveryFailure, ErasedError, PipelineId, Source, Transform,
-    telemetry,
-};
+use crate::{BoxedCollector, BoxedSink, PipelineId, Source, Transform};
 
 use super::{BatchPolicy, Batched, CollectPolicy, Collected, CommitEach, Each, Unset};
 
@@ -91,37 +86,6 @@ where
             },
             mode: PhantomData,
         }
-    }
-}
-
-impl<So, Tr, Mode, Input, St> FanoutPipeline<So, Tr, Mode, Input, St>
-where
-    So: Source,
-    Tr: Transform<So::Payload, So::Position>,
-    Input: Send + 'static,
-{
-    async fn drain(
-        tasks: &mut JoinSet<Result<(), ErasedError>>,
-        topology: &'static str,
-        pipeline_id: &PipelineId,
-    ) -> Vec<DeliveryFailure<ErasedError>> {
-        let mut failures = Vec::new();
-        while let Some(joined) = tasks.join_next().await {
-            match joined {
-                Ok(Ok(())) => telemetry::sink_delivery(topology, pipeline_id, true),
-                Ok(Err(error)) => {
-                    telemetry::sink_delivery(topology, pipeline_id, false);
-                    telemetry::error(topology, pipeline_id, "sink");
-                    failures.push(DeliveryFailure::Sink(error));
-                }
-                Err(error) => {
-                    telemetry::sink_delivery(topology, pipeline_id, false);
-                    telemetry::error(topology, pipeline_id, "sink_task");
-                    failures.push(DeliveryFailure::Task(error));
-                }
-            }
-        }
-        failures
     }
 }
 

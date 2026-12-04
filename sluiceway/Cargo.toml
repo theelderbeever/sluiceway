@@ -2,6 +2,7 @@
 name = "sluiceway"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Facade for the Sluiceway typed linear and fanout pipeline framework"
 repository.workspace = true
 license.workspace = true
@@ -13,9 +14,11 @@ sluiceway-io = { workspace = true, optional = true }
 [dev-dependencies]
 futures-core.workspace = true
 futures-util.workspace = true
+metrics.workspace = true
+metrics-util.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 
 [[example]]
 name = "resume"

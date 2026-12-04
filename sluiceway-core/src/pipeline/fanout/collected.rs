@@ -1,58 +1,33 @@
 use std::{future::Future, sync::Arc};
 
 use futures_util::StreamExt;
-use tokio::task::JoinSet;
 
 use crate::{
-    BoxedCollector, Cloned, DeliveryFailure, ErasedError, PipelineError, PipelineId, Record,
-    Shared, SharedRecord, Source, Transform, sink::BoxedCollection, telemetry,
+    BoxedCollector, Cloned, DeliveryFailure, ErasedError, PipelineError, Record, Shared,
+    SharedRecord, Source, Transform, sink::BoxedCollection,
 };
 
 use super::FanoutCollectorPipeline;
 use crate::pipeline::{
     Collected, CommitPolicy,
-    policy::{CommitState, commit_eligible},
+    policy::CommitState,
+    runner::{
+        Deadline, Deliveries, InputEnd, RunTelemetry, commit, next_before_collection_deadline,
+        next_or_commit_deadline, transformed_records,
+    },
 };
 
-enum Deadline<T> {
-    Ready(T),
-    Elapsed,
-}
-
-async fn next_or_commit_deadline<T>(
-    next: impl Future<Output = T>,
-    deadline: Option<tokio::time::Instant>,
-) -> Deadline<T> {
-    let Some(deadline) = deadline else {
-        return Deadline::Ready(next.await);
-    };
-
-    tokio::select! {
-        item = next => Deadline::Ready(item),
-        () = tokio::time::sleep_until(deadline) => Deadline::Elapsed,
-    }
-}
-
-async fn next_or_collection_deadline<T>(
-    next: impl Future<Output = T>,
-    deadline: tokio::time::Instant,
-) -> Deadline<T> {
-    tokio::select! {
-        biased;
-        item = next => Deadline::Ready(item),
-        () = tokio::time::sleep_until(deadline) => Deadline::Elapsed,
-    }
-}
-
+/// Open one collection per branch, failing if any branch cannot begin.
 async fn begin_collections<Input: Send + 'static>(
     collectors: &[BoxedCollector<Input>],
+    telemetry: &RunTelemetry,
 ) -> Result<Vec<BoxedCollection<Input>>, Vec<DeliveryFailure<ErasedError>>> {
     let mut collections = Vec::with_capacity(collectors.len());
     let mut failures = Vec::new();
     for collector in collectors {
         match collector.begin().await {
             Ok(collection) => collections.push(collection),
-            Err(error) => failures.push(DeliveryFailure::Sink(error)),
+            Err(error) => failures.push(telemetry.collection_failed(error)),
         }
     }
     if failures.is_empty() {
@@ -62,29 +37,43 @@ async fn begin_collections<Input: Send + 'static>(
     }
 }
 
-async fn finish_collections<Input: Send + 'static>(
-    collections: Vec<BoxedCollection<Input>>,
-    topology: &'static str,
-    pipeline_id: &PipelineId,
+/// Push one input into every branch's collection concurrently, one input per collection.
+///
+/// The inputs are owned so that nothing borrowed is held across the pushes' await: a borrowed
+/// record would make the run future `!Send` whenever the payload is not `Sync`.
+async fn push_all<Input: Send + 'static>(
+    collections: &mut [BoxedCollection<Input>],
+    inputs: Vec<Input>,
+    telemetry: &RunTelemetry,
 ) -> Result<(), Vec<DeliveryFailure<ErasedError>>> {
-    let mut tasks = JoinSet::new();
-    for collection in collections {
-        tasks.spawn(collection.finish());
-    }
-
-    let mut failures = Vec::new();
-    while let Some(result) = tasks.join_next().await {
-        match result {
-            Ok(Ok(())) => telemetry::sink_delivery(topology, pipeline_id, true),
-            Ok(Err(error)) => failures.push(DeliveryFailure::Sink(error)),
-            Err(error) => failures.push(DeliveryFailure::Task(error)),
-        }
-    }
+    debug_assert_eq!(collections.len(), inputs.len());
+    let pushes = collections
+        .iter_mut()
+        .zip(inputs)
+        .map(|(collection, input)| collection.push(input))
+        .collect::<Vec<_>>();
+    let failures = futures_util::future::join_all(pushes)
+        .await
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| telemetry.collection_failed(error)))
+        .collect::<Vec<_>>();
     if failures.is_empty() {
         Ok(())
     } else {
         Err(failures)
     }
+}
+
+/// Finish every branch's collection concurrently; each finish is one timed sink delivery.
+async fn finish_collections<Input: Send + 'static>(
+    collections: Vec<BoxedCollection<Input>>,
+    telemetry: &RunTelemetry,
+) -> Result<(), Vec<DeliveryFailure<ErasedError>>> {
+    let mut deliveries = Deliveries::new(telemetry);
+    for collection in collections {
+        deliveries.spawn(collection.finish());
+    }
+    deliveries.join().await
 }
 
 impl<So, Tr, C> FanoutCollectorPipeline<So, Tr, Cloned, Record<Tr::Out, So::Position>, Collected<C>>
@@ -104,114 +93,73 @@ where
         self,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Result<(), PipelineError<So::Error, Tr::Error, ErasedError>> {
-        let pipeline_id = self.id.clone().unwrap_or_else(PipelineId::unnamed);
-        let _run = telemetry::RunGuard::new(Self::TOPOLOGY, &pipeline_id);
+        let telemetry = RunTelemetry::new(Self::TOPOLOGY, self.id.as_ref());
+        let _run = telemetry.run_guard();
         if self.collectors.is_empty() {
-            return Err(PipelineError::NoSinks);
+            return Err(telemetry.no_sinks());
         }
-        let transform = &self.transform;
-        let records = self
-            .source
-            .stream()
-            .take_until(shutdown)
-            .map(|item| async move {
-                let (position, payload) = item.map_err(PipelineError::Source)?.into_parts();
-                let payload = transform
-                    .apply(&position, payload)
-                    .await
-                    .map_err(PipelineError::Transform)?;
-                Ok(Record::new(position, payload))
-            })
-            .buffered(transform.max_concurrency().get());
+
+        let input = InputEnd::default();
+        let records =
+            transformed_records(&self.source, &self.transform, shutdown, &telemetry, &input);
         tokio::pin!(records);
         let mut commits = CommitState::new(self.strategy.commit_policy);
+        let capacity = self.strategy.policy.size().get();
 
         loop {
             let first = match next_or_commit_deadline(records.next(), commits.deadline()).await {
                 Deadline::Ready(first) => first,
                 Deadline::Elapsed => {
                     commits.handle_timeout();
-                    commit_eligible(&mut commits, &self.source)
-                        .await
-                        .map_err(PipelineError::Commit)?;
-                    telemetry::commit(Self::TOPOLOGY, &pipeline_id, true);
+                    commit(&mut commits, &self.source, &telemetry).await?;
                     continue;
                 }
             };
-            let Some(first) = first else {
-                break;
-            };
-            let mut collections = begin_collections(&self.collectors)
+            let Some(first) = first else { break };
+            let mut current = Some(first?);
+
+            let mut collections = begin_collections(&self.collectors, &telemetry)
                 .await
                 .map_err(PipelineError::Sinks)?;
-
-            let collection_deadline = tokio::time::Instant::now() + self.strategy.policy.timeout();
-            let mut current = Some(first?);
+            let deadline = tokio::time::Instant::now() + self.strategy.policy.timeout();
             let mut count = 0;
             let mut ended = false;
             loop {
                 if let Some(record) = current.take() {
                     commits.track(record.position());
-                    let inputs = (0..collections.len())
-                        .map(|_| record.clone())
-                        .collect::<Vec<_>>();
-                    let results = futures_util::future::join_all(
-                        collections
-                            .iter_mut()
-                            .zip(inputs)
-                            .map(|(collection, input)| collection.push(input)),
-                    )
-                    .await;
-                    let failures = results
-                        .into_iter()
-                        .filter_map(|result| result.err().map(DeliveryFailure::Sink))
-                        .collect::<Vec<_>>();
-                    if !failures.is_empty() {
-                        return Err(PipelineError::Sinks(failures));
-                    }
+                    let inputs = (0..collections.len()).map(|_| record.clone()).collect();
+                    push_all(&mut collections, inputs, &telemetry)
+                        .await
+                        .map_err(PipelineError::Sinks)?;
                     count += 1;
-                    if count == self.strategy.policy.size().get() {
+                    if count == capacity {
                         break;
                     }
                 }
-                match next_or_collection_deadline(records.next(), collection_deadline).await {
-                    Deadline::Ready(item) => match item {
-                        Some(record) => current = Some(record?),
-                        None => {
-                            ended = true;
-                            break;
-                        }
-                    },
+                match next_before_collection_deadline(records.next(), deadline).await {
+                    Deadline::Ready(Some(record)) => current = Some(record?),
+                    Deadline::Ready(None) => {
+                        ended = true;
+                        break;
+                    }
                     Deadline::Elapsed => break,
                 }
             }
 
-            finish_collections(collections, Self::TOPOLOGY, &pipeline_id)
+            let reason = input.flush_reason(count, capacity);
+            finish_collections(collections, &telemetry)
                 .await
                 .map_err(PipelineError::Sinks)?;
-            telemetry::batch(
-                Self::TOPOLOGY,
-                &pipeline_id,
-                count,
-                if count == self.strategy.policy.size().get() {
-                    "full"
-                } else {
-                    "timeout"
-                },
-            );
+            telemetry.batch(count, reason);
             commits.acknowledge_delivery(count);
-            commit_eligible(&mut commits, &self.source)
-                .await
-                .map_err(PipelineError::Commit)?;
+            commit(&mut commits, &self.source, &telemetry).await?;
             if ended {
                 break;
             }
         }
+
         commits.finish();
-        commit_eligible(&mut commits, &self.source)
-            .await
-            .map(|_| ())
-            .map_err(PipelineError::Commit)
+        commit(&mut commits, &self.source, &telemetry).await
     }
 }
 
@@ -232,108 +180,75 @@ where
         self,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Result<(), PipelineError<So::Error, Tr::Error, ErasedError>> {
-        let pipeline_id = self.id.clone().unwrap_or_else(PipelineId::unnamed);
-        let _run = telemetry::RunGuard::new(Self::TOPOLOGY, &pipeline_id);
+        let telemetry = RunTelemetry::new(Self::TOPOLOGY, self.id.as_ref());
+        let _run = telemetry.run_guard();
         if self.collectors.is_empty() {
-            return Err(PipelineError::NoSinks);
+            return Err(telemetry.no_sinks());
         }
-        let transform = &self.transform;
-        let records = self
-            .source
-            .stream()
-            .take_until(shutdown)
-            .map(|item| async move {
-                let (position, payload) = item.map_err(PipelineError::Source)?.into_parts();
-                let payload = transform
-                    .apply(&position, payload)
-                    .await
-                    .map_err(PipelineError::Transform)?;
-                Ok(Record::new(position, payload))
-            })
-            .buffered(transform.max_concurrency().get());
+
+        let input = InputEnd::default();
+        let records =
+            transformed_records(&self.source, &self.transform, shutdown, &telemetry, &input);
         tokio::pin!(records);
         let mut commits = CommitState::new(self.strategy.commit_policy);
+        let capacity = self.strategy.policy.size().get();
 
         loop {
             let first = match next_or_commit_deadline(records.next(), commits.deadline()).await {
                 Deadline::Ready(first) => first,
                 Deadline::Elapsed => {
                     commits.handle_timeout();
-                    commit_eligible(&mut commits, &self.source)
-                        .await
-                        .map_err(PipelineError::Commit)?;
-                    telemetry::commit(Self::TOPOLOGY, &pipeline_id, true);
+                    commit(&mut commits, &self.source, &telemetry).await?;
                     continue;
                 }
             };
-            let Some(first) = first else {
-                break;
-            };
-            let mut collections = begin_collections(&self.collectors)
+            let Some(first) = first else { break };
+            let mut current = Some(first?);
+
+            let mut collections = begin_collections(&self.collectors, &telemetry)
                 .await
                 .map_err(PipelineError::Sinks)?;
-            let collection_deadline = tokio::time::Instant::now() + self.strategy.policy.timeout();
-            let mut current = Some(first?);
+            let deadline = tokio::time::Instant::now() + self.strategy.policy.timeout();
             let mut count = 0;
             let mut ended = false;
             loop {
                 if let Some(record) = current.take() {
                     let record = Arc::new(record);
                     commits.track(record.position());
-                    let results = futures_util::future::join_all(
-                        collections
-                            .iter_mut()
-                            .map(|collection| collection.push(Arc::clone(&record))),
-                    )
-                    .await;
-                    let failures = results
-                        .into_iter()
-                        .filter_map(|result| result.err().map(DeliveryFailure::Sink))
-                        .collect::<Vec<_>>();
-                    if !failures.is_empty() {
-                        return Err(PipelineError::Sinks(failures));
-                    }
+                    let inputs = (0..collections.len())
+                        .map(|_| Arc::clone(&record))
+                        .collect();
+                    push_all(&mut collections, inputs, &telemetry)
+                        .await
+                        .map_err(PipelineError::Sinks)?;
                     count += 1;
-                    if count == self.strategy.policy.size().get() {
+                    if count == capacity {
                         break;
                     }
                 }
-                match next_or_collection_deadline(records.next(), collection_deadline).await {
-                    Deadline::Ready(item) => match item {
-                        Some(record) => current = Some(record?),
-                        None => {
-                            ended = true;
-                            break;
-                        }
-                    },
+                match next_before_collection_deadline(records.next(), deadline).await {
+                    Deadline::Ready(Some(record)) => current = Some(record?),
+                    Deadline::Ready(None) => {
+                        ended = true;
+                        break;
+                    }
                     Deadline::Elapsed => break,
                 }
             }
-            finish_collections(collections, Self::TOPOLOGY, &pipeline_id)
+
+            let reason = input.flush_reason(count, capacity);
+            finish_collections(collections, &telemetry)
                 .await
                 .map_err(PipelineError::Sinks)?;
-            telemetry::batch(
-                Self::TOPOLOGY,
-                &pipeline_id,
-                count,
-                if count == self.strategy.policy.size().get() {
-                    "full"
-                } else {
-                    "timeout"
-                },
-            );
+            telemetry.batch(count, reason);
             commits.acknowledge_delivery(count);
-            commit_eligible(&mut commits, &self.source)
-                .await
-                .map_err(PipelineError::Commit)?;
+            commit(&mut commits, &self.source, &telemetry).await?;
             if ended {
                 break;
             }
         }
+
         commits.finish();
-        commit_eligible(&mut commits, &self.source)
-            .await
-            .map(|_| ())
-            .map_err(PipelineError::Commit)
+        commit(&mut commits, &self.source, &telemetry).await
     }
 }
