@@ -20,7 +20,7 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [features]
 default = ["filesystem"]
-filesystem = ["dep:serde", "dep:serde_json", "dep:thiserror"]
+filesystem = ["object-store"]
 object-store = [
   "dep:object_store",
   "dep:serde",

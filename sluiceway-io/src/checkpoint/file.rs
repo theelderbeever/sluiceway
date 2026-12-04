@@ -1,15 +1,17 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::Write as _,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::Arc,
 };
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use object_store::{local::LocalFileSystem, path::Path as ObjectPath};
+use serde::{Serialize, de::DeserializeOwned};
 use sluiceway_core::CheckpointStore;
 use thiserror::Error;
 
-static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+use super::{
+    format::CheckpointFormatError,
+    object_store::{ObjectStoreCheckpoint, ObjectStoreCheckpointError},
+};
 
 /// Errors produced by [`FileCheckpoint`].
 #[derive(Debug, Error)]
@@ -17,38 +19,51 @@ pub enum FileCheckpointError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
-    Json(#[from] serde_json::Error),
+    ObjectStore(#[from] object_store::Error),
+    #[error(transparent)]
+    Format(#[from] CheckpointFormatError),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct StoredCheckpoint<C> {
-    cursor: C,
+impl From<ObjectStoreCheckpointError> for FileCheckpointError {
+    fn from(error: ObjectStoreCheckpointError) -> Self {
+        match error {
+            ObjectStoreCheckpointError::ObjectStore(error) => Self::ObjectStore(error),
+            ObjectStoreCheckpointError::Format(error) => Self::Format(error),
+        }
+    }
 }
 
 /// A JSON checkpoint stored in a local file.
+///
+/// Writes go through [`LocalFileSystem`] with fsync enabled: the checkpoint is written to a
+/// staging file next to the target, synced, atomically renamed over the target, and the parent
+/// directory is synced (on Unix) so the rename itself survives power loss. Missing parent
+/// directories are created on save. Filesystem calls run on Tokio's blocking pool.
 #[derive(Debug, Clone)]
 pub struct FileCheckpoint {
     path: PathBuf,
+    inner: ObjectStoreCheckpoint,
 }
 
 impl FileCheckpoint {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+    /// Construct a checkpoint stored at `path`.
+    ///
+    /// Relative paths are resolved against the current directory at construction time. No
+    /// filesystem access is performed until the first load or save.
+    pub fn new(path: impl Into<PathBuf>) -> Result<Self, FileCheckpointError> {
+        let path = path.into();
+        let location = ObjectPath::from_absolute_path(std::path::absolute(&path)?)
+            .map_err(object_store::Error::from)?;
+        let store = LocalFileSystem::new().with_fsync(true);
+        Ok(Self {
+            path,
+            inner: ObjectStoreCheckpoint::new(Arc::new(store), location),
+        })
     }
 
+    /// The path as given to [`FileCheckpoint::new`].
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    fn temporary_path(&self) -> PathBuf {
-        let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let name = self
-            .path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("checkpoint");
-        self.path
-            .with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), sequence))
     }
 }
 
@@ -59,53 +74,20 @@ where
     type Error = FileCheckpointError;
 
     async fn load(&self) -> Result<Option<Cp>, Self::Error> {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let stored: StoredCheckpoint<Cp> = serde_json::from_slice(&bytes)?;
-        Ok(Some(stored.cursor))
+        Ok(self.inner.load().await?)
     }
 
     async fn save(&self, checkpoint: &Cp) -> Result<(), Self::Error> {
-        if let Some(parent) = self
-            .path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent)?;
-        }
-
-        let body = serde_json::to_vec(&StoredCheckpoint { cursor: checkpoint })?;
-        loop {
-            let temporary_path = self.temporary_path();
-            let mut temporary = match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary_path)
-            {
-                Ok(file) => file,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            };
-
-            let result = (|| -> Result<(), std::io::Error> {
-                temporary.write_all(&body)?;
-                temporary.sync_all()?;
-                drop(temporary);
-                fs::rename(&temporary_path, &self.path)
-            })();
-            if result.is_err() {
-                let _ = fs::remove_file(&temporary_path);
-            }
-            return result.map_err(Into::into);
-        }
+        Ok(self.inner.save(checkpoint).await?)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use serde::Deserialize;
+
     use super::*;
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,39 +106,55 @@ mod tests {
     #[tokio::test]
     async fn missing_file_loads_as_none() {
         let directory = tempfile::tempdir().unwrap();
-        let checkpoint = FileCheckpoint::new(directory.path().join("missing.json"));
+        let checkpoint = FileCheckpoint::new(directory.path().join("missing.json")).unwrap();
         let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
         assert_eq!(loaded, None);
     }
 
     #[tokio::test]
-    async fn creates_parents_round_trips_structured_cursors_and_cleans_up() {
+    async fn creates_parents_and_round_trips_structured_cursors() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nested/state.json");
-        let checkpoint = FileCheckpoint::new(&path);
+        let checkpoint = FileCheckpoint::new(&path).unwrap();
 
         checkpoint.save(&cursor(12)).await.unwrap();
         checkpoint.save(&cursor(u64::MAX)).await.unwrap();
 
         let loaded: Option<Cursor> = checkpoint.load().await.unwrap();
         assert_eq!(loaded, Some(cursor(u64::MAX)));
-        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"version":1,"cursor":{"partition":"events","offset":18446744073709551615}}"#
+        );
     }
 
     #[tokio::test]
     async fn rejects_malformed_and_incompatible_json() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("state.json");
-        let checkpoint = FileCheckpoint::new(&path);
+        let checkpoint = FileCheckpoint::new(&path).unwrap();
 
         for body in [
             "not json",
-            r#"{"cursor":123}"#,
-            r#"{"cursor":{"partition":"events"}}"#,
+            r#"{"cursor":{"partition":"events","offset":1}}"#,
+            r#"{"version":1,"cursor":123}"#,
+            r#"{"version":1,"cursor":{"partition":"events"}}"#,
+            r#"{"version":2,"cursor":{"partition":"events","offset":1}}"#,
         ] {
             fs::write(&path, body).unwrap();
             let loaded: Result<Option<Cursor>, _> = checkpoint.load().await;
-            assert!(matches!(loaded, Err(FileCheckpointError::Json(_))));
+            assert!(
+                matches!(loaded, Err(FileCheckpointError::Format(_))),
+                "{body}"
+            );
         }
+    }
+
+    #[test]
+    fn rejects_empty_path() {
+        assert!(matches!(
+            FileCheckpoint::new(""),
+            Err(FileCheckpointError::Io(_))
+        ));
     }
 }

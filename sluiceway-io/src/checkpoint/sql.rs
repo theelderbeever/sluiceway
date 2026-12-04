@@ -3,6 +3,8 @@ use sluiceway_core::{CheckpointStore, PipelineId};
 use sqlx::{AssertSqlSafe, Database, Pool};
 use thiserror::Error;
 
+use super::format::{self, CheckpointFormatError};
+
 /// Formats a dynamic SQL statement and marks it safe for SQLx.
 ///
 /// The only values interpolated into statements are table and schema identifiers, which are
@@ -29,7 +31,7 @@ pub enum SqlCheckpointError {
         identifier: String,
     },
     #[error(transparent)]
-    Json(#[from] serde_json::Error),
+    Format(#[from] CheckpointFormatError),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -94,11 +96,11 @@ fn validated_identifier(
 }
 
 fn encode_checkpoint<Cp: Serialize>(checkpoint: &Cp) -> Result<String, SqlCheckpointError> {
-    serde_json::to_string(checkpoint).map_err(Into::into)
+    Ok(format::encode_string(checkpoint)?)
 }
 
 fn decode_checkpoint<Cp: DeserializeOwned>(checkpoint: String) -> Result<Cp, SqlCheckpointError> {
-    serde_json::from_str(&checkpoint).map_err(Into::into)
+    Ok(format::decode(checkpoint.as_bytes())?)
 }
 
 #[cfg(feature = "sql-postgres")]
@@ -377,6 +379,28 @@ mod tests {
             .unwrap();
         let malformed = SqlCheckpoint::new(pool, "bad").unwrap();
         let loaded: Result<Option<Cursor>, _> = malformed.load().await;
-        assert!(matches!(loaded, Err(SqlCheckpointError::Json(_))));
+        assert!(matches!(loaded, Err(SqlCheckpointError::Format(_))));
+    }
+
+    #[tokio::test]
+    async fn stores_the_versioned_envelope() {
+        let pool = pool().await;
+        let checkpoint = SqlCheckpoint::new(pool.clone(), "pipeline")
+            .unwrap()
+            .auto()
+            .await
+            .unwrap();
+        checkpoint.save(&cursor(4, "stored")).await.unwrap();
+
+        let stored: String =
+            sqlx::query_scalar("SELECT \"cursor\" FROM \"checkpoints\" WHERE \"pipeline_id\" = ?")
+                .bind("pipeline")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            r#"{"version":1,"cursor":{"partition":4,"offset":"stored"}}"#
+        );
     }
 }

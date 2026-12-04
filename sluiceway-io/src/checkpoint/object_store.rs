@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
 use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload, path::Path};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use sluiceway_core::CheckpointStore;
 use thiserror::Error;
+
+use super::format::{self, CheckpointFormatError};
 
 /// Errors produced by [`ObjectStoreCheckpoint`].
 #[derive(Debug, Error)]
@@ -11,12 +13,7 @@ pub enum ObjectStoreCheckpointError {
     #[error(transparent)]
     ObjectStore(#[from] object_store::Error),
     #[error(transparent)]
-    Json(#[from] serde_json::Error),
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct StoredCheckpoint<C> {
-    cursor: C,
+    Format(#[from] CheckpointFormatError),
 }
 
 /// A JSON checkpoint stored in a caller-configured object store.
@@ -55,12 +52,11 @@ where
             Err(object_store::Error::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let stored: StoredCheckpoint<Cp> = serde_json::from_slice(&bytes)?;
-        Ok(Some(stored.cursor))
+        Ok(Some(format::decode(&bytes)?))
     }
 
     async fn save(&self, checkpoint: &Cp) -> Result<(), Self::Error> {
-        let body = serde_json::to_vec(&StoredCheckpoint { cursor: checkpoint })?;
+        let body = format::encode(checkpoint)?;
         self.store.put(&self.path, PutPayload::from(body)).await?;
         Ok(())
     }
@@ -69,6 +65,7 @@ where
 #[cfg(test)]
 mod tests {
     use object_store::memory::InMemory;
+    use serde::Deserialize;
 
     use super::*;
 
@@ -111,6 +108,20 @@ mod tests {
             .await
             .unwrap();
         let loaded: Result<Option<Cursor>, _> = checkpoint.load().await;
-        assert!(matches!(loaded, Err(ObjectStoreCheckpointError::Json(_))));
+        assert!(matches!(loaded, Err(ObjectStoreCheckpointError::Format(_))));
+    }
+
+    #[tokio::test]
+    async fn stores_the_versioned_envelope() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let path = Path::from("state.json");
+        let checkpoint = ObjectStoreCheckpoint::new(store.clone(), path.clone());
+
+        checkpoint.save(&cursor(&[7])).await.unwrap();
+        let stored = store.get(&path).await.unwrap().bytes().await.unwrap();
+        assert_eq!(
+            stored.as_ref(),
+            br#"{"version":1,"cursor":{"shard":"west","token":[7]}}"#
+        );
     }
 }

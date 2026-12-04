@@ -88,7 +88,7 @@ async fn postgres_checkpoint_contract() {
     .unwrap();
     let invalid = SqlCheckpoint::new(pool, "invalid-contract").unwrap();
     let loaded: Result<Option<Cursor>, _> = invalid.load().await;
-    assert!(matches!(loaded, Err(SqlCheckpointError::Json(_))));
+    assert!(matches!(loaded, Err(SqlCheckpointError::Format(_))));
 }
 
 #[cfg(feature = "sql-mysql")]
@@ -145,5 +145,5 @@ async fn mysql_checkpoint_contract() {
     .unwrap();
     let invalid = SqlCheckpoint::new(pool, "invalid-contract").unwrap();
     let loaded: Result<Option<Cursor>, _> = invalid.load().await;
-    assert!(matches!(loaded, Err(SqlCheckpointError::Json(_))));
+    assert!(matches!(loaded, Err(SqlCheckpointError::Format(_))));
 }
