@@ -166,8 +166,11 @@ Metric names and labels are intentionally bounded:
 `topology` is one of `linear`, `fanout_cloned`, or `fanout_shared`. Every runner reports these
 metrics the same way. Stage durations cover transforms, individual sink deliveries (for collectors,
 each `Collection::finish`), and checkpoint commits. In fanout, every branch's delivery is timed and
-counted separately. `sluiceway_commits_total` and the `commit` stage count only commits that
-reached the source; a commit boundary with no eligible progress records nothing. Error `stage` is one
+counted separately. A collector's failed `begin` or `push` is counted under
+`sluiceway_errors_total{stage="sink"}` but is not a delivery and is not timed. For collectors,
+`sluiceway_batches_total` and `sluiceway_batch_records` count a collection only after every branch
+finished it successfully. `sluiceway_commits_total` and the `commit` stage count each checkpoint
+epoch commit that reached the source; a commit boundary with no eligible progress records nothing. Error `stage` is one
 of `source`, `transform`, `sink`, `sink_task`, `commit`, or `configuration`. Metrics emission is compiled out when
 the feature is disabled, and the optional dependency is omitted. `sluiceway-core` users can enable
 its feature directly. Construct a stable `PipelineId` once and pass a clone to both `Pipeline::id`

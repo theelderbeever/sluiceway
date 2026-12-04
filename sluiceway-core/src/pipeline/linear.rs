@@ -3,8 +3,7 @@ use std::future::Future;
 use futures_util::StreamExt;
 
 use crate::{
-    Batch, Collection, Collector, DeliveryFailure, PipelineError, PipelineId, Record, Sink, Source,
-    Transform,
+    Batch, Collection, Collector, PipelineError, PipelineId, Record, Sink, Source, Transform,
 };
 
 use super::{
@@ -267,8 +266,7 @@ where
         tokio::pin!(records);
         let mut commits = CommitState::new(self.strategy.commit_policy);
         let capacity = self.strategy.policy.size().get();
-        let sink_failure =
-            |error| PipelineError::Sink(telemetry.delivery_failed(DeliveryFailure::Sink(error)));
+        let sink_failure = |error| PipelineError::Sink(telemetry.collection_failed(error));
 
         loop {
             let first = match next_or_commit_deadline(records.next(), commits.deadline()).await {
@@ -305,10 +303,11 @@ where
                 }
             }
 
-            telemetry.batch(count, input.flush_reason(count, capacity));
+            let reason = input.flush_reason(count, capacity);
             deliver(&telemetry, session.finish())
                 .await
                 .map_err(PipelineError::Sink)?;
+            telemetry.batch(count, reason);
             commits.acknowledge_delivery(count);
             commit(&mut commits, &self.source, &telemetry).await?;
             if ended {

@@ -29,7 +29,6 @@ mod implementation {
 
     pub(crate) struct StageTimer {
         started: Instant,
-        armed: bool,
         topology: &'static str,
         stage: &'static str,
         pipeline_id: PipelineId,
@@ -43,27 +42,15 @@ mod implementation {
         ) -> Self {
             Self {
                 started: Instant::now(),
-                armed: true,
                 topology,
                 stage,
                 pipeline_id: pipeline_id.clone(),
             }
         }
-
-        /// Record the elapsed duration now.
-        pub(crate) fn finish(self) {}
-
-        /// Drop the timer without recording a duration.
-        pub(crate) fn discard(mut self) {
-            self.armed = false;
-        }
     }
 
     impl Drop for StageTimer {
         fn drop(&mut self) {
-            if !self.armed {
-                return;
-            }
             metrics::histogram!(
                 "sluiceway_stage_duration_seconds",
                 "topology" => self.topology,
@@ -150,10 +137,6 @@ mod implementation {
         ) -> Self {
             Self
         }
-
-        pub(crate) fn finish(self) {}
-
-        pub(crate) fn discard(self) {}
     }
 
     pub(crate) fn record(_topology: &'static str, _pipeline_id: &PipelineId) {}

@@ -210,6 +210,32 @@ impl Collection<Record<u64, Cursor>> for VecSession {
     }
 }
 
+impl Collector<Record<Cell<u64>, Cursor>> for VecCollector {
+    type Session = VecSession;
+    type Error = Infallible;
+
+    async fn begin(&self) -> Result<Self::Session, Self::Error> {
+        Ok(VecSession {
+            records: Vec::new(),
+            collections: Arc::clone(&self.collections),
+        })
+    }
+}
+
+impl Collection<Record<Cell<u64>, Cursor>> for VecSession {
+    type Error = Infallible;
+
+    async fn push(&mut self, record: Record<Cell<u64>, Cursor>) -> Result<(), Self::Error> {
+        self.records.push(record.payload.get());
+        Ok(())
+    }
+
+    async fn finish(self) -> Result<(), Self::Error> {
+        self.collections.lock().unwrap().push(self.records);
+        Ok(())
+    }
+}
+
 impl Collector<Arc<Record<u64, Cursor>>> for VecCollector {
     type Session = VecSession;
     type Error = Infallible;
@@ -689,6 +715,36 @@ async fn cloned_fanout_does_not_require_sync_payloads() {
 
     assert_eq!(first_records.lock().unwrap()[0].get(), 7);
     assert_eq!(second_records.lock().unwrap()[0].get(), 7);
+}
+
+#[tokio::test]
+async fn cloned_fanout_collectors_can_be_spawned_with_non_sync_payloads() {
+    let (source, _) = source(vec![7, 8]);
+    let first = Arc::new(Mutex::new(Vec::new()));
+    let second = Arc::new(Mutex::new(Vec::new()));
+
+    let pipeline = Pipeline::source(source)
+        .transform(
+            |_position: &Cursor, number| async move { Ok::<_, Infallible>(Cell::new(number)) },
+        )
+        .fanout()
+        .cloned()
+        .collectors([
+            VecCollector {
+                collections: Arc::clone(&first),
+            }
+            .into(),
+            VecCollector {
+                collections: Arc::clone(&second),
+            }
+            .into(),
+        ])
+        .collect(CollectPolicy::try_new(2, Duration::from_secs(1)).unwrap());
+
+    tokio::spawn(pipeline.run()).await.unwrap().unwrap();
+
+    assert_eq!(*first.lock().unwrap(), vec![vec![7, 8]]);
+    assert_eq!(*second.lock().unwrap(), vec![vec![7, 8]]);
 }
 
 struct NonClone(u64);

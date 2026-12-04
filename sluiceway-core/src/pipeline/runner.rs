@@ -18,10 +18,7 @@ use crate::{
     telemetry,
 };
 
-use super::{
-    BatchPolicy, CommitPolicy,
-    policy::{CommitState, commit_eligible},
-};
+use super::{BatchPolicy, CommitPolicy, policy::CommitState};
 
 /// A delivery unit reached its configured size.
 pub(super) const FULL: &str = "full";
@@ -99,6 +96,16 @@ impl RunTelemetry {
 
     pub(super) fn delivered(&self) {
         telemetry::sink_delivery(self.topology, &self.pipeline_id, true);
+    }
+
+    /// Record a sink failure that happened before delivery, such as a collector's `begin` or
+    /// `push`. It counts as a sink error but not as a delivery.
+    pub(super) fn collection_failed<E>(&self, error: E) -> DeliveryFailure<E>
+    where
+        E: std::error::Error + 'static,
+    {
+        self.error("sink");
+        DeliveryFailure::Sink(error)
     }
 
     /// Record one failed delivery unit of one sink and pass the failure through.
@@ -189,10 +196,11 @@ where
         .chain(end)
 }
 
-/// Commit every eligible checkpoint epoch, recording the outcome.
+/// Commit every eligible checkpoint epoch, recording each epoch's outcome.
 ///
-/// Nothing is recorded when no epoch was eligible, so `sluiceway_commits_total` and the commit
-/// stage timer count only commits that reached the source.
+/// Each epoch's commit is timed and counted on its own, so `sluiceway_commits_total` and the commit
+/// stage count every commit that reached the source. Nothing is recorded when no epoch was
+/// eligible. The first failed epoch is recorded and ends the run; later epochs are not attempted.
 pub(super) async fn commit<So, Policy, TrE, SiE>(
     state: &mut CommitState<So::Checkpoint, Policy, So::Position>,
     source: &So,
@@ -204,25 +212,24 @@ where
     TrE: std::error::Error + 'static,
     SiE: std::error::Error + 'static,
 {
-    let timer = telemetry.timer("commit");
-    let result = commit_eligible(state, source).await;
-    match result {
-        Ok(false) => {
-            timer.discard();
-            Ok(())
-        }
-        Ok(true) => {
-            timer.finish();
-            telemetry.committed(true);
-            Ok(())
-        }
-        Err(error) => {
-            timer.finish();
-            telemetry.committed(false);
-            telemetry.error("commit");
-            Err(PipelineError::Commit(error))
+    while let Some(epoch) = state.pop_eligible() {
+        let result = {
+            let _timer = telemetry.timer("commit");
+            source.commit(epoch).await
+        };
+        match result {
+            Ok(()) => {
+                state.committed();
+                telemetry.committed(true);
+            }
+            Err(error) => {
+                telemetry.committed(false);
+                telemetry.error("commit");
+                return Err(PipelineError::Commit(error));
+            }
         }
     }
+    Ok(())
 }
 
 /// Time and account for one delivery unit of a single sink.

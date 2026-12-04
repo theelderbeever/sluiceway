@@ -27,7 +27,7 @@ async fn begin_collections<Input: Send + 'static>(
     for collector in collectors {
         match collector.begin().await {
             Ok(collection) => collections.push(collection),
-            Err(error) => failures.push(telemetry.delivery_failed(DeliveryFailure::Sink(error))),
+            Err(error) => failures.push(telemetry.collection_failed(error)),
         }
     }
     if failures.is_empty() {
@@ -37,24 +37,25 @@ async fn begin_collections<Input: Send + 'static>(
     }
 }
 
-/// Push one input into every branch's collection concurrently.
+/// Push one input into every branch's collection concurrently, one input per collection.
+///
+/// The inputs are owned so that nothing borrowed is held across the pushes' await: a borrowed
+/// record would make the run future `!Send` whenever the payload is not `Sync`.
 async fn push_all<Input: Send + 'static>(
     collections: &mut [BoxedCollection<Input>],
-    mut input: impl FnMut() -> Input,
+    inputs: Vec<Input>,
     telemetry: &RunTelemetry,
 ) -> Result<(), Vec<DeliveryFailure<ErasedError>>> {
+    debug_assert_eq!(collections.len(), inputs.len());
     let pushes = collections
         .iter_mut()
-        .map(|collection| collection.push(input()))
+        .zip(inputs)
+        .map(|(collection, input)| collection.push(input))
         .collect::<Vec<_>>();
     let failures = futures_util::future::join_all(pushes)
         .await
         .into_iter()
-        .filter_map(|result| {
-            result
-                .err()
-                .map(|error| telemetry.delivery_failed(DeliveryFailure::Sink(error)))
-        })
+        .filter_map(|result| result.err().map(|error| telemetry.collection_failed(error)))
         .collect::<Vec<_>>();
     if failures.is_empty() {
         Ok(())
@@ -126,7 +127,8 @@ where
             loop {
                 if let Some(record) = current.take() {
                     commits.track(record.position());
-                    push_all(&mut collections, || record.clone(), &telemetry)
+                    let inputs = (0..collections.len()).map(|_| record.clone()).collect();
+                    push_all(&mut collections, inputs, &telemetry)
                         .await
                         .map_err(PipelineError::Sinks)?;
                     count += 1;
@@ -144,10 +146,11 @@ where
                 }
             }
 
-            telemetry.batch(count, input.flush_reason(count, capacity));
+            let reason = input.flush_reason(count, capacity);
             finish_collections(collections, &telemetry)
                 .await
                 .map_err(PipelineError::Sinks)?;
+            telemetry.batch(count, reason);
             commits.acknowledge_delivery(count);
             commit(&mut commits, &self.source, &telemetry).await?;
             if ended {
@@ -212,7 +215,10 @@ where
                 if let Some(record) = current.take() {
                     let record = Arc::new(record);
                     commits.track(record.position());
-                    push_all(&mut collections, || Arc::clone(&record), &telemetry)
+                    let inputs = (0..collections.len())
+                        .map(|_| Arc::clone(&record))
+                        .collect();
+                    push_all(&mut collections, inputs, &telemetry)
                         .await
                         .map_err(PipelineError::Sinks)?;
                     count += 1;
@@ -230,10 +236,11 @@ where
                 }
             }
 
-            telemetry.batch(count, input.flush_reason(count, capacity));
+            let reason = input.flush_reason(count, capacity);
             finish_collections(collections, &telemetry)
                 .await
                 .map_err(PipelineError::Sinks)?;
+            telemetry.batch(count, reason);
             commits.acknowledge_delivery(count);
             commit(&mut commits, &self.source, &telemetry).await?;
             if ended {
