@@ -45,11 +45,21 @@
 //! window smallest. With the `metrics` feature, dropped partitions and skipped commits are counted
 //! by `sluiceway_kafka_commit_skipped_total`, labelled by `reason`.
 //!
+//! # Consumer errors
+//!
+//! librdkafka reports transient conditions, such as broker disconnects, leader changes, and
+//! `PartitionEOF` with `enable.partition.eof=true`, through the consumer stream and recovers from
+//! them by itself. The source skips those errors and fails on everything else; see
+//! [`default_consume_error_action`] for the exact rules and
+//! [`KafkaSourceBuilder::consume_error_classifier`] to change them. With the `metrics` feature,
+//! skipped errors are counted by `sluiceway_kafka_consume_errors_skipped_total`, labelled by `code`.
+//!
 //! Callers that need a custom consumer context can implement [`SourceContext`], wrap it in a
 //! [`RebalanceContext`], construct the consumer with this module's re-exported [`rdkafka`]
 //! version, and pass its `Arc` to [`KafkaSource::from_consumer`]. Retaining another clone lets the
 //! caller manage subscriptions and inspect consumer metadata.
 
+mod consume;
 mod rebalance;
 mod telemetry;
 
@@ -61,6 +71,8 @@ use std::{
     sync::Arc,
 };
 
+use consume::ConsumeErrorClassifier;
+pub use consume::{ConsumeErrorAction, default_consume_error_action};
 use futures_core::Stream;
 use futures_util::StreamExt;
 pub use rdkafka::{self, config::ClientConfig};
@@ -505,6 +517,7 @@ pub struct KafkaSourceBuilder<
     key_deserializer: Kd,
     payload_deserializer: Pd,
     committer: Cm,
+    consume_errors: ConsumeErrorClassifier,
 }
 
 impl<C, Kd, Pd, Cm> KafkaSourceBuilder<C, Kd, Pd, Cm>
@@ -528,6 +541,7 @@ where
             },
             payload_deserializer: self.payload_deserializer,
             committer: self.committer,
+            consume_errors: self.consume_errors,
         }
     }
 
@@ -548,6 +562,7 @@ where
                 output: PhantomData,
             },
             committer: self.committer,
+            consume_errors: self.consume_errors,
         }
     }
 
@@ -557,7 +572,39 @@ where
             key_deserializer: self.key_deserializer,
             payload_deserializer: self.payload_deserializer,
             committer,
+            consume_errors: self.consume_errors,
         }
+    }
+
+    /// Decide which consumer stream errors are skipped instead of stopping the pipeline.
+    ///
+    /// Defaults to [`default_consume_error_action`]; delegate to it to adjust only some errors.
+    /// [`KafkaError::MessageConsumptionFatal`] always stops the pipeline.
+    ///
+    /// ```no_run
+    /// use sluiceway_contrib::kafka::{
+    ///     ClientConfig, ConsumeErrorAction, KafkaSource, default_consume_error_action,
+    ///     rdkafka::error::{KafkaError, RDKafkaErrorCode},
+    /// };
+    /// # let config = ClientConfig::new();
+    /// let source = KafkaSource::from_config(config, &["events"])?
+    ///     .payload_deserializer(|bytes| Ok::<_, std::convert::Infallible>(bytes.to_vec()))
+    ///     // Keep waiting while a topic is being created instead of failing.
+    ///     .consume_error_classifier(|error| match error {
+    ///         KafkaError::MessageConsumption(RDKafkaErrorCode::UnknownTopicOrPartition) => {
+    ///             ConsumeErrorAction::Skip
+    ///         }
+    ///         error => default_consume_error_action(error),
+    ///     })
+    ///     .build();
+    /// # Ok::<_, sluiceway_contrib::kafka::KafkaSourceError>(())
+    /// ```
+    pub fn consume_error_classifier<F>(mut self, classifier: F) -> Self
+    where
+        F: Fn(&KafkaError) -> ConsumeErrorAction + Send + Sync + 'static,
+    {
+        self.consume_errors = ConsumeErrorClassifier::new(classifier);
+        self
     }
 }
 
@@ -574,6 +621,7 @@ where
             key_deserializer: self.key_deserializer,
             payload_deserializer: self.payload_deserializer,
             committer: self.committer,
+            consume_errors: self.consume_errors,
         }
     }
 }
@@ -587,6 +635,7 @@ where
     key_deserializer: Kd,
     payload_deserializer: Pd,
     committer: Cm,
+    consume_errors: ConsumeErrorClassifier,
 }
 
 impl KafkaSource<DefaultConsumerContext, NoKeyDeserializer, MissingDeserializer> {
@@ -630,6 +679,7 @@ impl KafkaSource<DefaultConsumerContext, NoKeyDeserializer, MissingDeserializer>
             key_deserializer: NoKeyDeserializer,
             payload_deserializer: MissingDeserializer,
             committer: BrokerCommitter::new(),
+            consume_errors: ConsumeErrorClassifier::default(),
         }
     }
 
@@ -728,10 +778,13 @@ where
         self.consumer.stream().filter_map(|message| {
             std::future::ready(match message {
                 Ok(message) => Some(Ok(self.record_from_message(&message))),
-                // librdkafka has already left the group and rejoins on this poll. The partitions'
-                // next owner reprocesses uncommitted progress, so this is not a source failure.
-                Err(KafkaError::MessageConsumption(RDKafkaErrorCode::PollExceeded)) => None,
-                Err(error) => Some(Err(KafkaSourceError::Kafka(error))),
+                Err(error) => match self.consume_errors.action(&error) {
+                    ConsumeErrorAction::Skip => {
+                        telemetry::consume_error_skipped(&error);
+                        None
+                    }
+                    ConsumeErrorAction::Fail => Some(Err(KafkaSourceError::Kafka(error))),
+                },
             })
         })
     }
@@ -972,6 +1025,7 @@ mod tests {
             key_deserializer: Utf8Deserializer,
             payload_deserializer: Utf8Deserializer,
             committer: BrokerCommitter::new(),
+            consume_errors: ConsumeErrorClassifier::default(),
         };
         let invalid_payload = OwnedMessage::new(
             Some(vec![0xff]),
@@ -1003,6 +1057,7 @@ mod tests {
             key_deserializer: NoKeyDeserializer,
             payload_deserializer: Utf8Deserializer,
             committer: BrokerCommitter::new(),
+            consume_errors: ConsumeErrorClassifier::default(),
         };
         let decoded = ignoring_source.record_from_message(&absent).payload;
 

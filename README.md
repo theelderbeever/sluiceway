@@ -265,6 +265,13 @@ retried for partitions the consumer still owns instead of failing the pipeline;
 feature, `sluiceway_kafka_commit_skipped_total` counts skipped progress by `reason`: `revoked`,
 `reassigned`, `assignment_lost`, or `rebalance_error`.
 
+Consumer errors that librdkafka recovers from on its own, such as `PartitionEOF` (with
+`enable.partition.eof=true`), broker transport failures, and leader or coordinator changes, are
+skipped instead of stopping the pipeline. Authorization, unknown-topic, SSL, offset-reset, and fatal
+errors still fail the source. `KafkaSourceBuilder::consume_error_classifier` overrides the
+classification, and with `metrics` enabled, `sluiceway_kafka_consume_errors_skipped_total` counts
+skipped errors by librdkafka error `code`.
+
 The `kafka-sasl` feature links the system Cyrus SASL library for GSSAPI/Kerberos authentication, so
 building it requires its development headers (for example `libsasl2-dev` on Debian and Ubuntu).
 

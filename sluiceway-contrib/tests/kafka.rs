@@ -432,3 +432,79 @@ async fn exceeding_max_poll_interval_is_not_fatal() {
     )
     .await;
 }
+
+async fn wait_for_deliveries(delivered: &Delivered, count: usize) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while delivered.lock().unwrap().len() < count {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// End-of-partition events and a broker outage are reported through the consumer stream but are
+/// not fatal: the pipeline keeps running and consumes messages produced after the broker returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "librdkafka's experimental mock cluster is unreliable after other test processes"]
+async fn partition_eof_and_broker_outage_are_not_fatal() {
+    const TOPIC: &str = "transient-errors";
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic(TOPIC, 2, 1).unwrap();
+    let bootstrap_servers = cluster.bootstrap_servers();
+    let producer: FutureProducer = ClientConfig::new()
+        .set("bootstrap.servers", &bootstrap_servers)
+        .set("message.timeout.ms", "30000")
+        .create()
+        .unwrap();
+    produce(&producer, TOPIC, 0, "before").await;
+
+    let mut config = consumer_config(&bootstrap_servers, "transient-errors-group");
+    config.set("enable.partition.eof", "true");
+    let source = KafkaSource::from_config(config, &[TOPIC])
+        .unwrap()
+        .key_deserializer(bytes)
+        .payload_deserializer(bytes)
+        .build();
+    let delivered = Delivered::default();
+    let shutdown = Arc::new(Notify::new());
+    let pipeline = tokio::spawn({
+        let sink = SlowSink::new(&delivered, Duration::ZERO, None);
+        let shutdown = Arc::clone(&shutdown);
+        async move {
+            Pipeline::source(source)
+                .transform(Identity)
+                .sink(sink)
+                .batched(BatchPolicy::try_new(1, Duration::from_millis(100)).unwrap())
+                .run_until(async move { shutdown.notified().await })
+                .await
+        }
+    });
+
+    wait_for_deliveries(&delivered, 1).await;
+    // Both partitions reach their end and report `PartitionEOF`.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !pipeline.is_finished(),
+        "partition EOF stopped the pipeline"
+    );
+
+    cluster.broker_down(1).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !pipeline.is_finished(),
+        "broker outage stopped the pipeline"
+    );
+    cluster.broker_up(1).unwrap();
+
+    produce(&producer, TOPIC, 1, "after").await;
+    wait_for_deliveries(&delivered, 2).await;
+    shutdown.notify_one();
+    pipeline.await.unwrap().unwrap();
+
+    let mut delivered = delivered.lock().unwrap().clone();
+    delivered.sort_unstable();
+    assert_eq!(delivered, vec![(0, 0), (1, 0)]);
+    // See `broker_committer_contract` for why the mock cluster is leaked.
+    std::mem::forget(cluster);
+}
