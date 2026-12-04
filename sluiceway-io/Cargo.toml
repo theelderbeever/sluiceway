@@ -14,6 +14,7 @@ serde_json = { workspace = true, optional = true }
 sluiceway-core.workspace = true
 sqlx = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["fs"] }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -21,9 +22,17 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [features]
 default = ["filesystem"]
-filesystem = ["dep:serde", "dep:serde_json", "dep:thiserror"]
+filesystem = [
+  "dep:object_store",
+  "dep:serde",
+  "dep:serde_json",
+  "dep:thiserror",
+  "dep:tokio",
+  "object_store/fs",
+]
 object-store = [
   "dep:object_store",
+  "object_store/default",
   "dep:serde",
   "dep:serde_json",
   "dep:thiserror",

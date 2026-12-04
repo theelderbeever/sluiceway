@@ -16,8 +16,13 @@ futures-core.workspace = true
 futures-util.workspace = true
 metrics.workspace = true
 metrics-util.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
+
+[[example]]
+name = "resume"
+required-features = ["io"]
 
 [features]
 default = []
