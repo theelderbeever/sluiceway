@@ -98,8 +98,8 @@ acknowledges the collection when `finish()` succeeds. `CommitEach` (the default)
 `AfterRecords::try_new(records)`, and `AfterRecordsOrTimeout::try_new(records, timeout)` control
 when the successfully delivered frontier is persisted. Custom `CommitPolicy<P>` implementations
 may also close one checkpoint epoch and start another at a source-position boundary. Durable commit
-remains source-owned through `Source::commit`; `CheckpointStore<C>` is available to persist already
-constructed checkpoint values.
+remains source-owned through `Source::commit`; see
+[Durable checkpoints and resume](#durable-checkpoints-and-resume).
 
 Checkpoint values implement `Checkpoint<P>` and are built directly by the runner. By default,
 `Checkpoint::start_next_epoch` creates an independently committable next epoch. Checkpoint types
@@ -135,10 +135,47 @@ at its size limit, at source EOF, or when its timeout expires; the timeout start
 transformed record enters an empty batch. Sink delivery completes before commit begins, and any
 transform or sink failure prevents that batch's checkpoint from being committed.
 
-Checkpoint adapters are available through facade features. `io` enables local files,
-`object-store` adds caller-configured object stores, and `sql-postgres`, `sql-mysql`, and
-`sql-sqlite` add SQLx-backed stores. Adapters encode checkpoints as JSON, so structured checkpoint types
-can be used when they implement Serde's `Serialize` and `DeserializeOwned` traits.
+## Durable checkpoints and resume
+
+The pipeline never reads or writes checkpoint storage itself. A source owns its progress: it loads
+the last stored checkpoint when it is constructed, starts its stream after that position, and saves
+each checkpoint the runner hands to `Source::commit`. `CheckpointStore<C>` provides `load` and
+`save` for that purpose.
+
+```rust
+impl<S: CheckpointStore<Cursor>> Numbers<S> {
+    async fn resume(store: S, end: u64) -> Result<Self, S::Error> {
+        let start = match store.load().await? {
+            Some(Cursor(position)) => position + 1,
+            None => 0,
+        };
+        Ok(Self { start, end, store })
+    }
+}
+
+impl<S: CheckpointStore<Cursor>> Source for Numbers<S> {
+    // ...
+    async fn commit(&self, checkpoint: Cursor) -> Result<(), Self::Error> {
+        self.store.save(&checkpoint).await
+    }
+}
+```
+
+`sluiceway/examples/resume.rs` is a complete version; run it repeatedly with
+`cargo run -p sluiceway --example resume --features io` to watch it continue where it stopped.
+Because commits follow successful delivery, a restart replays every record after the last committed
+position, so delivery is at-least-once.
+
+Checkpoint adapters are available through facade features. `io` enables local files (and the
+object-store adapter they are built on), `object-store` is the explicit name for caller-configured
+object stores, and `sql-postgres`, `sql-mysql`, and `sql-sqlite` add SQLx-backed stores.
+`FileCheckpoint` writes atomically and fsyncs both the file and its parent directory, so a
+completed save survives power loss.
+
+Every adapter stores the same versioned JSON envelope, `{"version": 1, "cursor": <checkpoint>}`,
+so structured checkpoint types can be used when they implement Serde's `Serialize` and
+`DeserializeOwned` traits. Loading a checkpoint with an unknown or missing `version` fails with
+`CheckpointFormatError` instead of being misread.
 
 ## Metrics
 

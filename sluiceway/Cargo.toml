@@ -13,8 +13,13 @@ sluiceway-io = { workspace = true, optional = true }
 [dev-dependencies]
 futures-core.workspace = true
 futures-util.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[[example]]
+name = "resume"
+required-features = ["io"]
 
 [features]
 default = []
