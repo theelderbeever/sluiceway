@@ -191,21 +191,25 @@ impl<P> CommitPolicy<P> for AfterRecordsOrTimeout {
 }
 
 /// Validated limits for an incremental collection.
+///
+/// A collection closes once it holds `size` records or, when a timeout is set, once that long has
+/// passed since its first record. With no timeout a collection closes only on `size`, or early when
+/// the input ends or the pipeline shuts down.
 #[derive(Debug, Clone, Copy)]
 pub struct CollectPolicy {
     size: NonZeroUsize,
-    timeout: Duration,
+    timeout: Option<Duration>,
 }
 
 impl CollectPolicy {
-    pub fn new(size: NonZeroUsize, timeout: Duration) -> Result<Self, CollectConfigError> {
-        if timeout.is_zero() {
+    pub fn new(size: NonZeroUsize, timeout: Option<Duration>) -> Result<Self, CollectConfigError> {
+        if timeout.is_some_and(|timeout| timeout.is_zero()) {
             return Err(CollectConfigError::ZeroTimeout);
         }
         Ok(Self { size, timeout })
     }
 
-    pub fn try_new(size: usize, timeout: Duration) -> Result<Self, CollectConfigError> {
+    pub fn try_new(size: usize, timeout: Option<Duration>) -> Result<Self, CollectConfigError> {
         let size = NonZeroUsize::new(size).ok_or(CollectConfigError::ZeroSize)?;
         Self::new(size, timeout)
     }
@@ -214,7 +218,7 @@ impl CollectPolicy {
         self.size
     }
 
-    pub fn timeout(self) -> Duration {
+    pub fn timeout(self) -> Option<Duration> {
         self.timeout
     }
 }

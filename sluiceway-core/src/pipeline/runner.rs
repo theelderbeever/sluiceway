@@ -341,11 +341,14 @@ pub(super) async fn next_or_commit_deadline<T>(
     }
 }
 
-/// Wait for the next item of an open collection, preferring items over its deadline.
+/// Wait for the next item of an open collection, preferring items over its optional deadline.
 pub(super) async fn next_before_collection_deadline<T>(
     next: impl Future<Output = T>,
-    deadline: tokio::time::Instant,
+    deadline: Option<tokio::time::Instant>,
 ) -> Deadline<T> {
+    let Some(deadline) = deadline else {
+        return Deadline::Ready(next.await);
+    };
     tokio::select! {
         biased;
         item = next => Deadline::Ready(item),

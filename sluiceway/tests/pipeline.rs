@@ -380,7 +380,7 @@ async fn elapsed_commit_deadline_includes_the_in_flight_collection() {
         .sink(SlowSecondCollector {
             finishes: Arc::new(AtomicUsize::new(0)),
         })
-        .collect(CollectPolicy::try_new(1, Duration::from_secs(1)).unwrap())
+        .collect(CollectPolicy::try_new(1, Some(Duration::from_secs(1))).unwrap())
         .commit_policy(AfterRecordsOrTimeout::try_new(100, Duration::from_millis(5)).unwrap())
         .run()
         .await
@@ -399,7 +399,7 @@ async fn collector_processes_eagerly_and_acknowledges_on_finish() {
         .sink(VecCollector {
             collections: Arc::clone(&collections),
         })
-        .collect(CollectPolicy::try_new(2, Duration::from_secs(1)).unwrap())
+        .collect(CollectPolicy::try_new(2, Some(Duration::from_secs(1))).unwrap())
         .commit_policy(AfterRecords::try_new(3).unwrap())
         .run()
         .await
@@ -463,7 +463,7 @@ async fn shared_fanout_supports_incremental_collectors() {
             }
             .into(),
         ])
-        .collect(CollectPolicy::try_new(2, Duration::from_secs(1)).unwrap())
+        .collect(CollectPolicy::try_new(2, Some(Duration::from_secs(1))).unwrap())
         .run()
         .await
         .unwrap();
@@ -739,7 +739,7 @@ async fn cloned_fanout_collectors_can_be_spawned_with_non_sync_payloads() {
             }
             .into(),
         ])
-        .collect(CollectPolicy::try_new(2, Duration::from_secs(1)).unwrap());
+        .collect(CollectPolicy::try_new(2, Some(Duration::from_secs(1))).unwrap());
 
     tokio::spawn(pipeline.run()).await.unwrap().unwrap();
 
@@ -1047,13 +1047,14 @@ fn collection_and_commit_policies_reject_zero_bounds() {
         Err(sluiceway::BatchConfigError::ZeroTimeout)
     ));
     assert!(matches!(
-        CollectPolicy::try_new(0, Duration::from_secs(1)),
+        CollectPolicy::try_new(0, Some(Duration::from_secs(1))),
         Err(sluiceway::CollectConfigError::ZeroSize)
     ));
     assert!(matches!(
-        CollectPolicy::try_new(1, Duration::ZERO),
+        CollectPolicy::try_new(1, Some(Duration::ZERO)),
         Err(sluiceway::CollectConfigError::ZeroTimeout)
     ));
+    assert!(CollectPolicy::try_new(1, None).is_ok());
     assert!(matches!(
         AfterRecords::try_new(0),
         Err(sluiceway::CommitConfigError::ZeroRecords)
@@ -1549,7 +1550,7 @@ async fn completed_collection_checkpoint_epochs_wait_for_finish() {
             committed: Arc::clone(&committed),
             finished: Arc::clone(&finished),
         })
-        .collect(CollectPolicy::try_new(10, Duration::from_secs(1)).unwrap())
+        .collect(CollectPolicy::try_new(10, Some(Duration::from_secs(1))).unwrap())
         .commit_policy(AfterCursorChanges::new(1))
         .run()
         .await
