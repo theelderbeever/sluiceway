@@ -648,7 +648,7 @@ fn empty_fanout_is_counted_as_a_configuration_error() {
                     .fanout()
                     .cloned()
                     .collectors(no_collectors)
-                    .collect(CollectPolicy::try_new(1, Some(Duration::from_secs(1))).unwrap())
+                    .collect(CollectPolicy::try_new(1, Duration::from_secs(1)).unwrap())
                     .run()
                     .await
                     .is_err()

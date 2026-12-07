@@ -202,14 +202,23 @@ pub struct CollectPolicy {
 }
 
 impl CollectPolicy {
-    pub fn new(size: NonZeroUsize, timeout: Option<Duration>) -> Result<Self, CollectConfigError> {
+    /// Accepts a `Duration`, `Some(Duration)`, or `None` for a count-only collection.
+    pub fn new(
+        size: NonZeroUsize,
+        timeout: impl Into<Option<Duration>>,
+    ) -> Result<Self, CollectConfigError> {
+        let timeout = timeout.into();
         if timeout.is_some_and(|timeout| timeout.is_zero()) {
             return Err(CollectConfigError::ZeroTimeout);
         }
         Ok(Self { size, timeout })
     }
 
-    pub fn try_new(size: usize, timeout: Option<Duration>) -> Result<Self, CollectConfigError> {
+    /// Accepts a `Duration`, `Some(Duration)`, or `None` for a count-only collection.
+    pub fn try_new(
+        size: usize,
+        timeout: impl Into<Option<Duration>>,
+    ) -> Result<Self, CollectConfigError> {
         let size = NonZeroUsize::new(size).ok_or(CollectConfigError::ZeroSize)?;
         Self::new(size, timeout)
     }

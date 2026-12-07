@@ -80,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Pipeline::source(Numbers { end: 5 })
         .transform(|_position: &u64, number| async move { Ok::<_, Infallible>(number * number) })
         .sink(Ndjson)
-        .collect(CollectPolicy::try_new(2, Some(Duration::from_secs(1)))?)
+        .collect(CollectPolicy::try_new(2, Duration::from_secs(1))?)
         .commit_policy(AfterRecords::try_new(4)?)
         .run()
         .await?;
