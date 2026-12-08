@@ -121,7 +121,11 @@ where
             let mut collections = begin_collections(&self.collectors, &telemetry)
                 .await
                 .map_err(PipelineError::Sinks)?;
-            let deadline = tokio::time::Instant::now() + self.strategy.policy.timeout();
+            let deadline = self
+                .strategy
+                .policy
+                .timeout()
+                .map(|timeout| tokio::time::Instant::now() + timeout);
             let mut count = 0;
             let mut ended = false;
             loop {
@@ -208,7 +212,11 @@ where
             let mut collections = begin_collections(&self.collectors, &telemetry)
                 .await
                 .map_err(PipelineError::Sinks)?;
-            let deadline = tokio::time::Instant::now() + self.strategy.policy.timeout();
+            let deadline = self
+                .strategy
+                .policy
+                .timeout()
+                .map(|timeout| tokio::time::Instant::now() + timeout);
             let mut count = 0;
             let mut ended = false;
             loop {

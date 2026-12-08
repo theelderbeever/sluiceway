@@ -1054,6 +1054,7 @@ fn collection_and_commit_policies_reject_zero_bounds() {
         CollectPolicy::try_new(1, Duration::ZERO),
         Err(sluiceway::CollectConfigError::ZeroTimeout)
     ));
+    assert!(CollectPolicy::try_new(1, None).is_ok());
     assert!(matches!(
         AfterRecords::try_new(0),
         Err(sluiceway::CommitConfigError::ZeroRecords)

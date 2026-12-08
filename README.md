@@ -94,7 +94,10 @@ reference alongside each owned payload, and the resulting records retain those p
 delivery. Collection and checkpoint cadence are independent: `.each()` delivers `Record<T, P>`
 values individually, `.batched(...)` delivers materialized `Batch<T, P>` values, and
 `.collect(...)` uses a `Collector` to open an incremental `Collection`, pushes records into it, and
-acknowledges the collection when `finish()` succeeds. `CommitEach` (the default),
+acknowledges the collection when `finish()` succeeds. `CollectPolicy::try_new(size, timeout)`
+closes a collection at `size` records or, with a timeout (a `Duration` or `Some(Duration)`), once
+that long has passed since its first record; with `None` it closes only at `size`, or early when the
+source ends or shutdown is signalled. `CommitEach` (the default),
 `AfterRecords::try_new(records)`, and `AfterRecordsOrTimeout::try_new(records, timeout)` control
 when the successfully delivered frontier is persisted. Custom `CommitPolicy<P>` implementations
 may also close one checkpoint epoch and start another at a source-position boundary. Durable commit

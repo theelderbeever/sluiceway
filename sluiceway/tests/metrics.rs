@@ -194,6 +194,8 @@ struct Run {
     fail_commit: bool,
     size: usize,
     timeout: Duration,
+    /// Collect on size alone, leaving the collection timeout unset.
+    count_only_collect: bool,
     shutdown_after: Option<Duration>,
 }
 
@@ -204,6 +206,7 @@ impl Run {
             fail_commit: false,
             size: 2,
             timeout: Duration::from_secs(3600),
+            count_only_collect: false,
             shutdown_after: None,
         }
     }
@@ -235,7 +238,8 @@ where
     })
     .transform(transform());
     let batch = BatchPolicy::try_new(run.size, run.timeout).unwrap();
-    let collect = CollectPolicy::try_new(run.size, run.timeout).unwrap();
+    let collect =
+        CollectPolicy::try_new(run.size, (!run.count_only_collect).then_some(run.timeout)).unwrap();
     match runner {
         LinearEach => pipeline
             .sink(AcceptAll)
@@ -588,6 +592,26 @@ fn partial_flushes_before_the_source_ends_are_labelled_timeout() {
         assert!(recorded.succeeded, "{runner:?}");
         assert_eq!(recorded.batches("timeout"), 1, "{runner:?}");
         assert_eq!(recorded.batches("eof"), 1, "{runner:?}");
+    }
+}
+
+#[test]
+fn count_only_collections_wait_through_idle_input_for_a_full_collection() {
+    for runner in [LinearCollected, ClonedCollected, SharedCollected] {
+        let run = Run {
+            timeout: Duration::from_millis(10),
+            count_only_collect: true,
+            ..Run::new(vec![
+                Item(Ok(1)),
+                Sleep(Duration::from_secs(24 * 3600)),
+                Item(Ok(2)),
+            ])
+        };
+        let recorded = record(runner, &run);
+        assert!(recorded.succeeded, "{runner:?}");
+        assert_eq!(recorded.batches("full"), 1, "{runner:?}");
+        assert_eq!(recorded.batches("timeout"), 0, "{runner:?}");
+        assert_eq!(recorded.batches("eof"), 0, "{runner:?}");
     }
 }
 

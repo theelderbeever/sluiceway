@@ -281,7 +281,11 @@ where
             let mut current = Some(first?);
 
             let mut session = self.sink.begin().await.map_err(sink_failure)?;
-            let deadline = tokio::time::Instant::now() + self.strategy.policy.timeout();
+            let deadline = self
+                .strategy
+                .policy
+                .timeout()
+                .map(|timeout| tokio::time::Instant::now() + timeout);
             let mut count = 0;
             let mut ended = false;
             loop {
