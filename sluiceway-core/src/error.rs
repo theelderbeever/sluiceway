@@ -37,6 +37,7 @@ impl Error for ErasedError {
 
 /// Invalid batching configuration rejected before a pipeline can run.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BatchConfigError {
     #[error("batch size must be greater than zero")]
     ZeroSize,
@@ -46,6 +47,7 @@ pub enum BatchConfigError {
 
 /// Invalid collection configuration rejected before a pipeline can run.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CollectConfigError {
     #[error("collection size must be greater than zero")]
     ZeroSize,
@@ -55,6 +57,7 @@ pub enum CollectConfigError {
 
 /// Invalid checkpoint commit configuration.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommitConfigError {
     #[error("commit record count must be greater than zero")]
     ZeroRecords,
@@ -64,6 +67,7 @@ pub enum CommitConfigError {
 
 /// A sink delivery failure without branch names, indexes, or runner metadata.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum DeliveryFailure<E>
 where
     E: Error + 'static,
@@ -76,6 +80,7 @@ where
 
 /// Identifies the pipeline operation that failed.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum PipelineError<SourceError, TransformError, SinkError>
 where
     SourceError: Error + 'static,

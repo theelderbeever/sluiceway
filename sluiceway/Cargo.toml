@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Facade for the Sluiceway typed linear and fanout pipeline framework"
 repository.workspace = true
 license.workspace = true
+readme = "../README.md"
 
 [dependencies]
 sluiceway-core.workspace = true
@@ -37,3 +38,7 @@ sql-sqlite = ["io", "sluiceway-io/sql-sqlite"]
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

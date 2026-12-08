@@ -22,6 +22,7 @@ const DEFAULT_POSTGRES_SCHEMA: &str = "sluiceway";
 
 /// Errors produced by [`SqlCheckpoint`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum SqlCheckpointError {
     #[error("pipeline_id must contain between 1 and 255 bytes")]
     InvalidPipelineId,

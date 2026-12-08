@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Optional source and sink integrations for Sluiceway pipelines"
 repository.workspace = true
 license.workspace = true
+readme = "README.md"
 
 [[example]]
 name = "kafka_json"
@@ -46,3 +47,8 @@ metrics = ["dep:metrics", "sluiceway-core?/metrics"]
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+# `kafka-sasl` links the system Cyrus SASL library, which the docs.rs image may not provide.
+features = ["kafka", "kafka-zstd", "metrics"]
+rustdoc-args = ["--cfg", "docsrs"]

@@ -59,6 +59,7 @@ const fn is_valid_character(character: char) -> bool {
 
 /// An invalid stable pipeline identity.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PipelineIdError {
     #[error("pipeline id must not be empty")]
     Empty,
