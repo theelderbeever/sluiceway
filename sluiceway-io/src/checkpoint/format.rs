@@ -38,6 +38,7 @@ pub const CHECKPOINT_FORMAT_VERSION: u32 = V1_VERSION;
 
 /// Errors produced while encoding or decoding the stored checkpoint envelope.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CheckpointFormatError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),

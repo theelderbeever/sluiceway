@@ -9,6 +9,7 @@ use super::format::{self, CheckpointFormatError, Header, V1_VERSION, V1Envelope}
 
 /// Errors produced by [`ObjectStoreCheckpoint`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ObjectStoreCheckpointError {
     #[error(transparent)]
     ObjectStore(#[from] object_store::Error),

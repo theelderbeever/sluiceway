@@ -71,6 +71,7 @@ pub trait CommitPolicy<P>: Send {
 
 /// Action requested while observing a source position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PositionAction {
     /// Add the current position to the open checkpoint epoch.
     Continue,
@@ -81,6 +82,7 @@ pub enum PositionAction {
 
 /// Action requested at an acknowledgement or timeout boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommitAction {
     Continue,
     CommitLatest,

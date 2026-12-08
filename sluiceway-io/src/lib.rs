@@ -10,6 +10,8 @@
 //! serialization traits. See [`CHECKPOINT_FORMAT_VERSION`]. Unversioned checkpoints written by
 //! earlier releases are read as an implied version 0 and upgraded on the next save.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 pub mod checkpoint;
 
 #[cfg(any(

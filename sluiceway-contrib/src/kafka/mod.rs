@@ -297,6 +297,7 @@ pub struct KafkaPosition {
 
 /// Kafka source construction, consumption, or commit failure.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum KafkaSourceError<CommitError = BrokerCommitterError>
 where
     CommitError: std::error::Error + 'static,
@@ -311,6 +312,7 @@ where
 
 /// Failure while synchronously committing a checkpoint to Kafka consumer-group offsets.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum BrokerCommitterError {
     #[error("Kafka commit task failed")]
     Task(#[source] tokio::task::JoinError),

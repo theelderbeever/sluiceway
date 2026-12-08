@@ -9,7 +9,7 @@ members = [
 default-members = ["sluiceway"]
 
 [workspace.package]
-version = "0.1.0-alpha.3"
+version = "0.1.0"
 edition = "2024"
 # sqlx 0.9 (the `sql-*` features) requires 1.94; keep in sync with the `msrv` CI job.
 rust-version = "1.94"
@@ -34,10 +34,10 @@ rdkafka = {
 }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-sluiceway-core = { path = "sluiceway-core", version = "0.1.0-alpha.3" }
+sluiceway-core = { path = "sluiceway-core", version = "0.1.0" }
 sluiceway-io = {
   path = "sluiceway-io",
-  version = "0.1.0-alpha.3",
+  version = "0.1.0",
   default-features = false,
 }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }

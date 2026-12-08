@@ -6,6 +6,7 @@ use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 
 /// What a [`super::KafkaSource`] does with an error reported by its consumer stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConsumeErrorAction {
     /// Drop the error and keep consuming. librdkafka continues retrying in the background.
     Skip,

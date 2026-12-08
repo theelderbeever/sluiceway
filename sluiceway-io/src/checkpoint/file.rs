@@ -16,6 +16,7 @@ use super::{
 
 /// Errors produced by [`FileCheckpoint`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum FileCheckpointError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
